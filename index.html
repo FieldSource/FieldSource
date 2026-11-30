@@ -3709,9 +3709,7 @@ async function pmLoad(force){
     pm.projects = p||[]; pm.items = i||[]; pm.templates = t||[]; pm.closures = c||[]; pm.files = f||[]; pm.notes = (await notesQ)||[]; pm.decisions = (await decQ)||[]; pm.questions = (await qQ)||[]; pm.time = (await tQ)||[]; pm.submittals = (await sQ)||[]; pm.drawings = (await dwQ)||[]; pm.people = (await peQ)||[]; pm.reports = (await rpQ)||[];
     pm.loaded = true; pm.error = '';
     // Load new features
-    pmLoadTeamMembers();
-    pmLoadCoordinationItems();
-    pmLoadDesignDeliverables();
+    await Promise.all([pmLoadTeamMembers(), pmLoadCoordinationItems(), pmLoadDesignDeliverables()]);
     if(!pm.sel || !pmProject(pm.sel)){ const first = pm.projects.find(x=>x.status!=='Complete'); pm.sel = first ? first.id : (pm.projects[0]||{}).id || null; }
   }catch(e){
     pm.error = /does not exist|relation|PGRST/i.test(e.message) ? 'setup' : e.message;
@@ -3746,6 +3744,8 @@ async function pmLoadDesignDeliverables(){
 
 function pmTeamMember(id){ return pm.teamMembers.find(t=>t.id===id); }
 function pmTeamMembersForProject(projectId){ return pm.projectTeam.filter(pt=>pt.project_id===projectId).map(pt=>pmTeamMember(pt.team_member_id)).filter(Boolean); }
+// Who a coordination item belongs to: the person it's assigned to, or whoever added it.
+function pmCiWho(c){ if(c.assigned_to) return c.assigned_to; const e=(c.created_by||'').toLowerCase(); const o=PM_OWNERS.find(o=>o.email && o.email.toLowerCase()===e); return o ? o.name : ''; }
 function pmCoordinationForProject(projectId){ return pm.coordinationItems.filter(c=>c.project_id===projectId); }
 function pmDesignForProject(projectId){ return pm.designDeliverables.filter(d=>d.project_id===projectId); }
 function pmTeamMemberDocs(teamMemberId){ return pm.teamMemberDocs.filter(d=>d.team_member_id===teamMemberId); }
@@ -4497,6 +4497,8 @@ function pmMyWorkHtml(){
   const leaf = it=>!pm.items.some(c=>c.parent_id===it.id);
   const mine = pm.items.filter(it=>it.type!=='phase' && projs.has(it.project_id) && leaf(it) && (who ? (it.owner===who || it.assigned_to===who) : !!(it.owner||it.assigned_to)) && (pm.myShowDone || it.status!=='done')
     && (pm.myParty==='all' || !pm.myParty ? true : pm.myParty==='fs' ? !pmIsExternal(it) : pmIsExternal(it)));
+  const coordMine = pm.coordinationItems.filter(c=>projs.has(c.project_id) && (who ? pmCiWho(c)===who : !!pmCiWho(c)) && (pm.myShowDone || c.status!=='complete') && pm.myParty!=='ext')
+    .map(c=>({ ...c, __ci:true, status: c.status==='complete'?'done':'todo' }));
   const dateOf = it=>it.due_date || it.start_date || null;
   const buckets = [
     ['Overdue', it=>it.status!=='done' && dateOf(it) && dateOf(it) < today, '#dc2626'],
@@ -4506,7 +4508,19 @@ function pmMyWorkHtml(){
     ['No date yet', it=>!dateOf(it), 'var(--text-2)'],
   ];
   const path = it=>{ const names=[]; let c = it.parent_id && pmItem(it.parent_id); while(c){ names.unshift(c.title); c = c.parent_id && pmItem(c.parent_id); } return names.join(' › '); };
+  const ciRow = c=>{ const p = projs.get(c.project_id), late = c.status!=='done' && c.due_date && c.due_date < today;
+    return `<div class="pm-row" style="padding-left:10px">
+      <input type="checkbox" ${c.status==='done'?'checked':''} onclick="pmSaveCoordination('${c.id}',{status:this.checked?'complete':'open'})" style="cursor:pointer">
+      <span class="pm-dot" style="margin:0;background:${pmEsc(p.color)}" title="${pmEsc(p.name)}"></span>
+      <span style="flex:1;min-width:0;cursor:pointer" onclick="pmOpenCoordinationForm('${c.project_id}','${c.id}')">
+        <span style="${c.status==='done'?'text-decoration:line-through;opacity:.55':''}">🤝 ${pmEsc(c.title)}</span>
+        <div style="font-size:11px;color:var(--text-3)">${pmEsc(p.name)} › Coordination${!who&&pmCiWho(c)?' · '+pmEsc(pmCiWho(c)):''}</div>
+      </span>
+      ${c.priority==='high'?'<span class="pm-chip" style="background:#fee2e2;color:#991b1b">High</span>':''}
+      <span style="font-size:12px;white-space:nowrap;min-width:84px;text-align:right;color:${late?'#dc2626':'var(--text-2)'}">${c.due_date?pmFmt(c.due_date):'—'}</span>
+    </div>`; };
   const row = it=>{
+    if(it.__ci) return ciRow(it);
     const p = projs.get(it.project_id), dep = it.depends_on && pmItem(it.depends_on), d = dateOf(it);
     const waiting = dep && it.dep_wait && !d && it.status!=='done';
     return `<div class="pm-row" style="padding-left:10px">
@@ -4527,7 +4541,8 @@ function pmMyWorkHtml(){
     </div>`;
   };
   const unread = who ? pmUnreadFor(who) : [];
-  const counts = PM_OWNERS.map(o=>[o.name, pm.items.filter(it=>(it.owner===o.name || it.assigned_to===o.name) && it.status!=='done' && it.type!=='phase' && projs.has(it.project_id) && leaf(it)).length]);
+  const counts = PM_OWNERS.map(o=>[o.name, pm.items.filter(it=>(it.owner===o.name || it.assigned_to===o.name) && it.status!=='done' && it.type!=='phase' && projs.has(it.project_id) && leaf(it)).length
+    + pm.coordinationItems.filter(c=>pmCiWho(c)===o.name && c.status!=='complete' && projs.has(c.project_id)).length]);
   return `<div class="pm-narrow">
     <div class="pm-card" style="margin-bottom:12px">
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
@@ -4547,7 +4562,7 @@ function pmMyWorkHtml(){
       </div>`:''}
     </div>
     ${buckets.map(([label, test, color])=>{
-      const list = mine.filter(test).sort((a,b)=>(dateOf(a)||'').localeCompare(dateOf(b)||'') || (a.priority==='High'?-1:0));
+      const list = [...mine, ...coordMine].filter(test).sort((a,b)=>(dateOf(a)||'').localeCompare(dateOf(b)||'') || (a.priority==='High'?-1:0));
       if(!list.length) return '';
       return `<div class="pm-card" style="padding:0;overflow:hidden;margin-bottom:12px">
         <div style="padding:8px 12px;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:${color};background:var(--surface);border-bottom:1px solid var(--border)">${label} · ${list.length}</div>
@@ -5383,7 +5398,7 @@ function pmCoordinationHtml(projectId){
       <div style="flex:1">
         <div style="font-weight:500;cursor:pointer" onclick="pmOpenCoordinationForm('${projectId}','${c.id}')">${pmEsc(c.title)}</div>
         ${c.description ? `<div style="font-size:11px;color:var(--text-2);margin-top:2px">${pmEsc(c.description)}</div>` : ''}
-        ${c.due_date ? `<div style="font-size:10px;color:var(--text-3);margin-top:2px">📅 ${c.due_date}</div>` : ''}
+        ${c.due_date||pmCiWho(c) ? `<div style="font-size:10px;color:var(--text-3);margin-top:2px">${c.due_date?'📅 '+c.due_date:''}${c.due_date&&pmCiWho(c)?' · ':''}${pmCiWho(c)?'👤 '+pmEsc(pmCiWho(c)):''}</div>` : ''}
       </div>
       <button class="pm-ic" style="font-size:10px" onclick="pmDeleteCoordination('${c.id}')">✕</button>
     </div>`).join('')}
@@ -5406,6 +5421,10 @@ async function pmOpenCoordinationForm(projectId, coordinationId){
         <option value="high" ${c.priority==='high'?'selected':''}>High Priority</option>
       </select>
     </div>
+    <select id="ci-assigned" style="${sel};margin-bottom:8px">
+      <option value="">—— Assigned to (Field Source) ——</option>
+      ${PM_OWNERS.map(o=>`<option value="${pmEsc(o.name)}" ${(coordinationId?pmCiWho(c):(pmMe()||''))===o.name?'selected':''}>${pmEsc(o.name)}</option>`).join('')}
+    </select>
     <select id="ci-contact" style="${sel};margin-bottom:8px">
       <option value="">—— No specific contact ——</option>
       ${pmTeamMembersForProject(projectId).map(tm=>`<option value="${tm.id}" ${c.contact_person_id==tm.id?'selected':''}>${pmEsc(tm.name)}</option>`).join('')}
@@ -5425,7 +5444,7 @@ async function pmSaveCoordination(coordinationId, projectId){
       await sbFetch('PATCH', `/rest/v1/coordination_items?id=eq.${coordinationId}`, {
         ...data, completed_at: data.status==='complete'?new Date().toISOString():null, updated_at: new Date().toISOString()
       });
-      pmLoadCoordinationItems();
+      await pmLoadCoordinationItems();
       pmRender();
     }catch(e){ alert('Error: '+e.message); }
     return;
@@ -5439,6 +5458,7 @@ async function pmSaveCoordination(coordinationId, projectId){
     title, description: document.getElementById('ci-desc').value.trim() || null,
     due_date: document.getElementById('ci-due').value || null,
     priority: document.getElementById('ci-pri').value,
+    assigned_to: document.getElementById('ci-assigned').value || null,
     contact_person_id: document.getElementById('ci-contact').value ? parseInt(document.getElementById('ci-contact').value) : null,
     updated_by: (currentUser?.email)||'',
     updated_at: new Date().toISOString()
@@ -5453,7 +5473,7 @@ async function pmSaveCoordination(coordinationId, projectId){
       await sbFetch('POST', '/rest/v1/coordination_items', data);
     }
     document.getElementById('pm-overlay').remove();
-    pmLoadCoordinationItems();
+    await pmLoadCoordinationItems();
     pmRender();
   }catch(e){ alert('Error: '+e.message); }
 }

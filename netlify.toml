@@ -12,3 +12,8 @@
 # Mondays 13:53 UTC = 8:53 AM Eastern (9:53 during daylight time): last week's daily-report summary to Slack
 [functions."weekly-report-summary"]
   schedule = "53 13 * * 1"
+
+# Mondays 9 AM Eastern: each person's week (tasks, questions, coordination, invoices on hold).
+# Runs at 13:00 and 14:00 UTC; the function only sends on the run that is 9 AM Eastern, so daylight saving time doesn't matter.
+[functions."weekly-task-email"]
+  schedule = "0 13,14 * * 1"

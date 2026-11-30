@@ -4488,6 +4488,18 @@ async function pmMarkRead(name){
   catch(e){ alert(e.message); }
 }
 
+async function pmSendMyMondayEmail(btn){
+  const label = btn.textContent; btn.textContent = 'Sending...'; btn.disabled = true;
+  try{
+    if(typeof ensureFreshToken==='function') await ensureFreshToken();
+    const r = await fetch('/.netlify/functions/weekly-task-email', { method:'POST', headers:{ 'Authorization':'Bearer '+(currentToken||'') } });
+    const d = await r.json().catch(()=>({}));
+    if(!r.ok) throw new Error(d.error || r.status);
+    alert(d.sent ? `Sent to ${currentUser.email}. Check your inbox.` : (d.reason || 'Nothing was sent.'));
+  }catch(e){ alert('Could not send it: '+e.message); }
+  btn.textContent = label; btn.disabled = false;
+}
+
 function pmMyWorkHtml(){
   const me = pmMe();
   if(pm.myPerson===undefined) pm.myPerson = me || '';
@@ -4554,6 +4566,7 @@ function pmMyWorkHtml(){
           ${[['all','All my items'],['fs','My own work'],['ext','Following up (client / subs)']].map(([k,l])=>`<option value="${k}"${(pm.myParty||'all')===k?' selected':''}>${l}</option>`).join('')}
         </select>
         <label style="font-size:12px;display:flex;gap:4px;align-items:center"><input type="checkbox" ${pm.myShowDone?'checked':''} onchange="pm.myShowDone=this.checked;pmRender()"> Show done</label>
+        ${me?`<button class="pm-btn" style="font-size:12px" title="Sends you the email you'd get Monday at 9 AM" onclick="pmSendMyMondayEmail(this)">✉ Email me my Monday email</button>`:''}
       </div>
       ${unread.length?`<div style="margin-top:10px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:8px 10px">
         <div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:13px">New for ${who===me?'you':pmEsc(who)} (${unread.length})</b>
@@ -6136,6 +6149,7 @@ function pmEditProject(id){
       <div><div class="pm-lbl">Hourly rate for budget tracking ($)</div><input id="pmp-rate" type="number" step="1" class="pm-in" value="${pmEsc(p.hourly_rate??'')}" placeholder="optional, e.g. 150"></div>
       <div><div class="pm-lbl">Status</div><select id="pmp-status" class="pm-in">${['Active','On hold','Complete'].map(s=>`<option${p.status===s?' selected':''}>${s}</option>`).join('')}</select></div>
       <div><div class="pm-lbl">Start date</div><input id="pmp-start" type="date" class="pm-in" value="${pmEsc(p.start_date||'')}"></div>
+      <div><div class="pm-lbl">Project manager <span style="text-transform:none;font-weight:400">(gets this project in their Monday email)</span></div><select id="pmp-manager" class="pm-in"><option value="">None</option>${PM_OWNERS.map(o=>`<option${(id?p.manager:(pmMe()||''))===o.name?' selected':''}>${pmEsc(o.name)}</option>`).join('')}</select></div>
       <div><div class="pm-lbl">Color</div><div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center">
         ${PM_COLORS.map(c=>{ const taken = pm.projects.find(x=>x.id!==id && x.status!=='Complete' && (x.color||'').toUpperCase()===c.toUpperCase());
           return `<span onclick="document.getElementById('pmp-color').value='${c}'" title="${taken?'Used by '+pmEsc(taken.name):'Available'}" style="width:20px;height:20px;border-radius:50%;background:${c};cursor:pointer;display:inline-block;position:relative;${taken?'opacity:.35':''}"></span>`; }).join('')}
@@ -6171,7 +6185,7 @@ async function pmSaveProject(id){
   const g = k=>document.getElementById(k).value;
   const name = g('pmp-name').trim();
   if(!name){ document.getElementById('pmp-err').textContent='Give the project a name.'; return; }
-  const row = { name, client:g('pmp-client').trim(), kind: g('pmp-client').trim() ? 'client' : 'internal', budget: g('pmp-budget')===''?null:Number(g('pmp-budget')), hourly_rate: g('pmp-rate')===''?null:Number(g('pmp-rate')), status:g('pmp-status'), start_date:g('pmp-start')||null, color:g('pmp-color'), notes:g('pmp-notes'), updated_at:new Date().toISOString() };
+  const row = { name, client:g('pmp-client').trim(), kind: g('pmp-client').trim() ? 'client' : 'internal', budget: g('pmp-budget')===''?null:Number(g('pmp-budget')), hourly_rate: g('pmp-rate')===''?null:Number(g('pmp-rate')), status:g('pmp-status'), start_date:g('pmp-start')||null, manager:g('pmp-manager')||null, color:g('pmp-color'), notes:g('pmp-notes'), updated_at:new Date().toISOString() };
   row.tags = (document.getElementById('pmp-tags')?.value||'').split(',').map(t=>t.trim()).filter(Boolean).filter((t,k,a)=>a.findIndex(x=>x.toLowerCase()===t.toLowerCase())===k).slice(0,12);
   try{
     if(id){ await sbFetch('PATCH', `/rest/v1/pm_projects?id=eq.${id}`, row); Object.assign(pmProject(id), row); }

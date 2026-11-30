@@ -9803,7 +9803,7 @@ function renderPayBills(){
   const history = rows.filter(r=>r.ap && (!r.paid || (r.b.paid_on||'')>=sinceIso));
   const sum = l=>l.reduce((t,r)=>t+Number(r.b.balance||0),0);
   const pastDue = open.filter(r=>r.days!=null && r.days<0);
-  let list = payFilter==='needs'?needs:payFilter==='approved'?approved:payFilter==='paid'?paid:payFilter==='history'?history:payFilter==='pastdue'?pastDue:payFilter==='nopm'?open.filter(r=>!r.f || r.f.approvalStatus==='pending'):open;
+  let list = payFilter==='needs'?needs:payFilter==='approved'?approved:payFilter==='paid'?paid:payFilter==='history'?history:payFilter==='pastdue'?pastDue:payFilter==='nopm'?open.filter(r=>!r.f || r.f.approvalStatus==='pending' || r.f.approvalStatus==='on_hold'):open;
   if(payVendor) list = list.filter(r=>r.b.vendor_name===payVendor);
   const byDue = (a,b)=>payFilter==='paid' ? String(b.b.paid_on).localeCompare(String(a.b.paid_on))
     : payFilter==='history' ? String(b.ap&&b.ap.approved_at).localeCompare(String(a.ap&&a.ap.approved_at)) : (a.b.due_date||'9').localeCompare(b.b.due_date||'9');
@@ -9815,7 +9815,7 @@ function renderPayBills(){
   // PM-approved tracker invoices that never became a QuickBooks bill (last 60 days)
   const billFiles = new Set(rows.map(r=>r.f && r.f.id).filter(Boolean));
   const cutoff = new Date(Date.now()-60*864e5).toISOString().slice(0,10);
-  const notInQb = (typeof invoiceFiles!=='undefined'?invoiceFiles:[]).filter(f=>f.approvalStatus!=='pending' && f.approvalStatus!=='rejected' && !billFiles.has(f.id) && (f.invoiceDate||f.createdAt||'').slice(0,10)>=cutoff && Number(f.amount)>0 && !(typeof isOverhead==='function' && false));
+  const notInQb = (typeof invoiceFiles!=='undefined'?invoiceFiles:[]).filter(f=>f.approvalStatus!=='pending' && f.approvalStatus!=='rejected' && f.approvalStatus!=='on_hold' && !billFiles.has(f.id) && (f.invoiceDate||f.createdAt||'').slice(0,10)>=cutoff && Number(f.amount)>0 && !(typeof isOverhead==='function' && false));
   const vendors = [...new Set(open.map(r=>r.b.vendor_name))].sort();
   const last = (()=>{ try{ return JSON.parse(paySettings.pay_email_last||'null'); }catch(e){ return null; } })();
   const th = 'font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:var(--text-2);padding:8px 8px;text-align:left;background:var(--surface)';
@@ -9824,6 +9824,7 @@ function renderPayBills(){
   const vendWarn = r=>{ if(typeof vendIssues!=='function') return ''; const iss = vendIssues(r.b.vendor_name); return iss && !r.paid ? `<div style="font-size:11px;color:#b91c1c;font-weight:600;margin-top:3px" title="See Business Ops → Vendors">⚠ ${escEst(iss)}</div>` : ''; };
   const pmCell0 = r=>!r.f ? `<span style="color:#b45309">⚠ No tracker invoice</span><div style="font-size:11px;color:var(--text-3)">skipped Ali and PM review</div>`
     : r.f.approvalStatus==='pending' ? `<span style="color:#b45309">Waiting on PM</span>`
+    : r.f.approvalStatus==='on_hold' ? `<span style="color:#6d28d9">⏸ On hold</span>${r.f.holdUntil?`<div style="font-size:11px;color:var(--text-3)">remind ${fmt(r.f.holdUntil)}</div>`:''}`
     : r.f.approvalStatus==='rejected' ? `<span style="color:#b91c1c">PM rejected</span>`
     : `<span style="color:#166534">✓ ${esc(r.f.approvedBy ? (typeof getDisplayName==='function'?getDisplayName(r.f.approvedBy):r.f.approvedBy) : 'Filed')}</span>${r.f.approvedAt?`<div style="font-size:11px;color:var(--text-3)">${fmt(r.f.approvedAt)}</div>`:''}`;
   const pmCell = r=>pmCell0(r) + vendWarn(r);
@@ -9862,7 +9863,7 @@ function renderPayBills(){
         <select style="font-size:13px;padding:5px 8px;border:1px solid var(--border-2);border-radius:6px;background:var(--bg);color:var(--text);font-family:inherit" onchange="payVendor=this.value;paySel.clear();renderPayBills()"><option value="">All vendors</option>${vendors.map(v=>`<option${payVendor===v?' selected':''}>${esc(v)}</option>`).join('')}</select>
         <span style="display:flex;gap:4px;align-items:center;font-size:12px;color:var(--text-3)">Sort:
           ${[['vendor','By vendor'],['job','By job'],['due','Soonest due']].map(([k,l])=>`<button class="site-chip${payGroup===k?' active':''}" style="padding:3px 9px;font-size:12px" onclick="payGroup='${k}';renderPayBills()">${l}</button>`).join('')}</span>
-        <a style="font-size:12px;cursor:pointer;color:${payFilter==='nopm'?'var(--green-dark)':'var(--text-3)'}" onclick="payFilter='nopm';paySel.clear();renderPayBills()">No PM approval (${open.filter(r=>!r.f || r.f.approvalStatus==='pending').length})</a>
+        <a style="font-size:12px;cursor:pointer;color:${payFilter==='nopm'?'var(--green-dark)':'var(--text-3)'}" onclick="payFilter='nopm';paySel.clear();renderPayBills()">No PM approval (${open.filter(r=>!r.f || r.f.approvalStatus==='pending' || r.f.approvalStatus==='on_hold').length})</a>
         ${canPay && payFilter!=='paid' && payFilter!=='history' ? `<span style="margin-left:auto;display:flex;gap:6px;align-items:center">
           <span style="font-size:12px;color:var(--text-3)" id="pay-selinfo">${paySel.size?`${paySel.size} selected · ${money(list.filter(r=>paySel.has(r.b.qb_bill_id)).reduce((t,r)=>t+Number(r.b.balance),0))}`:''}</span>
           ${payFilter!=='approved'?`<button class="btn-save" style="flex:none;padding:6px 12px" onclick="approveBills()">✓ Approve for payment</button>`:''}
@@ -9918,7 +9919,7 @@ async function savePaySetting(key, value){
 async function approveBills(){
   const ids = [...paySel]; if(!ids.length){ alert('Tick the bills to approve.'); return; }
   const chosen = payBills.filter(b=>ids.includes(b.qb_bill_id)), total = chosen.reduce((t,b)=>t+Number(b.balance),0);
-  const flagged = chosen.filter(b=>{ const f = payTrackerInvoice(b); return !f || f.approvalStatus==='pending' || f.approvalStatus==='rejected'; }).length;
+  const flagged = chosen.filter(b=>{ const f = payTrackerInvoice(b); return !f || f.approvalStatus==='pending' || f.approvalStatus==='rejected' || f.approvalStatus==='on_hold'; }).length;
   const note = prompt(`Approve ${ids.length} bill${ids.length===1?'':'s'} for payment, $${total.toLocaleString('en-US',{minimumFractionDigits:2})}?${flagged?`\n\n⚠ ${flagged} of them have no PM approval in the tracker.`:''}\n\nOptional note for Jason (e.g. "pay by Friday"), then OK:`, '');
   if(note===null) return;
   try{ const r = await invAction({ action:'bill_approve', qb_bill_ids:ids, note });
@@ -13676,6 +13677,7 @@ function renderInvApproval(){
 
   // Invoice file approvals (Dan's queue)
   const pendingInvoiceApprovals = invoiceFiles.filter(f=>f.approvalStatus==='pending');
+  const heldInvoices = invoiceFiles.filter(f=>f.approvalStatus==='on_hold').sort((a,b)=>(a.holdUntil||'9').localeCompare(b.holdUntil||'9'));
 
   const pending = invApprovalList.filter(i=>i.status==='Pending');
   const rejected = invApprovalList.filter(i=>i.status==='Rejected');
@@ -13768,7 +13770,33 @@ function renderInvApproval(){
           <div style="display:flex;gap:6px;flex-shrink:0;align-items:center">
             <button onclick="openInvoiceFile('${safePath}','${safeFile}','${safeProject}')" title="Open document" style="padding:5px 10px;background:none;border:1px solid var(--border);border-radius:var(--radius-sm);font-size:13px;cursor:pointer">↗ View</button>
             ${canApproveInvoice(f)?`<button id="approve-btn-${safe}" onclick="approveInvoice('${safe}')" style="padding:5px 12px;background:var(--green);color:#fff;border:none;border-radius:var(--radius-sm);font-size:12px;font-weight:600;cursor:pointer">✓ Approve</button>`:''}
+            ${canApproveInvoice(f)?`<button onclick="holdInvoice('${safe}')" style="padding:5px 12px;background:none;border:1px solid #c4b5fd;border-radius:var(--radius-sm);font-size:12px;cursor:pointer;color:#6d28d9">⏸ Hold</button>`:''}
             ${canApproveInvoice(f)?`<button onclick="rejectInvoice('${safe}')" style="padding:5px 12px;background:none;border:1px solid #fca5a5;border-radius:var(--radius-sm);font-size:12px;cursor:pointer;color:#dc2626">✕ Reject</button>`:''}
+          </div>
+        </div>`;
+      }).join('')}
+    </div>`:''}
+
+    ${heldInvoices.length?`<div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:16px;margin-bottom:20px">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+        <div style="font-size:13px;font-weight:700;color:#6d28d9">⏸ On Hold (${heldInvoices.length})</div>
+        <div style="font-size:12px;color:var(--text-3)">Soonest reminder first</div>
+      </div>
+      ${heldInvoices.map(f=>{
+        const safe = f.id.replace(/'/g,"\\'"), safePath = f.filePath.replace(/'/g,"\\'"), safeFile = f.fileName.replace(/'/g,"\\'"), safeProject = f.projectName.replace(/'/g,"\\'");
+        return `<div style="background:var(--bg);border:1px solid ${invHoldDue(f)?'#fca5a5':'var(--border)'};border-radius:var(--radius);padding:12px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+          <div style="flex:1;min-width:0">
+            <div style="font-weight:600;font-size:13px;color:var(--text)">${f.vendorName||f.fileName}</div>
+            <div style="font-size:12px;color:var(--text-2)">${f.projectName}${f.invoiceNum?' · Inv #'+f.invoiceNum:''}</div>
+            ${invHoldLine(f)}
+          </div>
+          <div style="font-weight:700;font-size:14px;color:var(--green-dark);font-family:'DM Mono',monospace;flex-shrink:0">${f.amount?'$'+Number(f.amount).toLocaleString('en-US',{minimumFractionDigits:2}):'—'}</div>
+          <div style="display:flex;gap:6px;flex-shrink:0;align-items:center;flex-wrap:wrap">
+            <button onclick="openInvoiceFile('${safePath}','${safeFile}','${safeProject}')" style="padding:5px 10px;background:none;border:1px solid var(--border);border-radius:var(--radius-sm);font-size:13px;cursor:pointer">↗ View</button>
+            ${canApproveInvoice(f)?`<button id="approve-btn-${safe}" onclick="approveInvoice('${safe}')" style="padding:5px 12px;background:var(--green);color:#fff;border:none;border-radius:var(--radius-sm);font-size:12px;font-weight:600;cursor:pointer">✓ Approve</button>
+            <button onclick="holdInvoice('${safe}')" style="padding:5px 10px;background:none;border:1px solid #c4b5fd;border-radius:var(--radius-sm);font-size:12px;cursor:pointer;color:#6d28d9">Change date</button>
+            <button onclick="releaseInvoiceHold('${safe}')" style="padding:5px 10px;background:none;border:1px solid var(--border);border-radius:var(--radius-sm);font-size:12px;cursor:pointer">↩ Back to pending</button>
+            <button onclick="rejectInvoice('${safe}')" style="padding:5px 12px;background:none;border:1px solid #fca5a5;border-radius:var(--radius-sm);font-size:12px;cursor:pointer;color:#dc2626">✕ Reject</button>`:''}
           </div>
         </div>`;
       }).join('')}
@@ -13951,9 +13979,11 @@ function openApprovalPanel(isRefresh){
             <div style="font-size:12px;color:var(--text-2);margin-bottom:2px">${f.projectName}</div>
             ${f.invoiceNum?`<div style="font-size:11px;color:var(--text-3)">Inv #${f.invoiceNum}</div>`:''}
             <div style="font-size:12px;font-weight:600;color:var(--green-dark);margin:4px 0">${f.amount?'$'+Number(f.amount).toLocaleString('en-US',{minimumFractionDigits:2}):'—'}</div>
+            ${invHoldLine(f)}
             ${f.notes?`<div style="font-size:11px;color:var(--text-3);margin-bottom:8px">${f.notes}</div>`:'<div style="margin-bottom:8px"></div>'}
             <div style="display:flex;gap:8px">
               <button id="approve-panel-btn-${safe}" onclick="approveInvoiceFromPanel('${safe}')" style="flex:1;padding:7px;background:var(--green);color:#fff;border:none;border-radius:var(--radius-sm);font-size:13px;font-weight:600;cursor:pointer">✓ Approve</button>
+              <button onclick="holdInvoice('${safe}')" style="flex:1;padding:7px;background:none;border:1px solid #c4b5fd;border-radius:var(--radius-sm);font-size:13px;cursor:pointer;color:#6d28d9">⏸ Hold</button>
               <button onclick="rejectInvoiceFromPanel('${safe}')" style="flex:1;padding:7px;background:none;border:1px solid #fca5a5;border-radius:var(--radius-sm);font-size:13px;cursor:pointer;color:#dc2626">✕ Reject</button>
             </div>
           </div>`;
@@ -13994,6 +14024,7 @@ async function rejectInvoiceFromPanel(id){
     approved_by: currentUser?.email||'',
     approved_at: new Date().toISOString(),
     approval_notes: reason,
+    hold_until: null,
   });
   await loadInvoices();
   updateApprovalBell();
@@ -14018,10 +14049,20 @@ function goToInvoices(){
 }
 
 // Invoices this person approves: Jake all, Dan Haller only Canal Winchester
+// On hold: an approver parked the invoice. With a remind-me date it comes back to the bell on that day.
+function invHoldDue(f){ return f.approvalStatus==='on_hold' && !!f.holdUntil && f.holdUntil <= new Date().toLocaleDateString('en-CA'); }
+function invHoldLine(f){
+  if(f.approvalStatus!=='on_hold') return '';
+  const who = f.heldBy ? (typeof getDisplayName==='function'?getDisplayName(f.heldBy):f.heldBy) : '';
+  const d = f.holdUntil ? new Date(f.holdUntil+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'}) : '';
+  const due = invHoldDue(f);
+  return `<div style="font-size:11px;color:${due?'#b91c1c':'#6d28d9'};margin-top:2px;font-weight:600">⏸ On hold${who?' by '+escEst(who):''}${d?(due?' · ⏰ reminder was '+d:' · remind me '+d):' · no reminder'}</div>${f.holdNote?`<div style="font-size:11px;color:var(--text-3)">${escEst(f.holdNote)}</div>`:''}`;
+}
 function bellInvoices(){
   const userEmail = (currentUser?.email||'').toLowerCase();
-  if(userEmail === 'jake@fieldsourceohio.com') return (invoiceFiles||[]).filter(f=>f.approvalStatus==='pending');
-  return (invoiceFiles||[]).filter(f=>{ if(f.approvalStatus!=='pending') return false; const r = approvalRuleFor(f.projectName); return r && String(r.approver_email||'').toLowerCase()===userEmail; });
+  const waiting = f=>f.approvalStatus==='pending' || invHoldDue(f);
+  if(userEmail === 'jake@fieldsourceohio.com') return (invoiceFiles||[]).filter(waiting);
+  return (invoiceFiles||[]).filter(f=>{ if(!waiting(f)) return false; const r = approvalRuleFor(f.projectName); return r && String(r.approver_email||'').toLowerCase()===userEmail; });
 }
 function bellTimeOff(){ return (typeof timeOffEntries!=='undefined' ? timeOffEntries : []).filter(e=>e.status==='Pending' && typeof timeOffForMe==='function' && timeOffForMe(e)); }
 function updateApprovalBell(pulse){
@@ -14040,6 +14081,51 @@ function updateApprovalBell(pulse){
   if(document.getElementById('approval-panel')) openApprovalPanel(true);   // refresh in place, keeping the scroll
 }
 
+function holdInvoice(id){
+  const f = invoiceFiles.find(x=>x.id===id); if(!f) return;
+  if(!canApproveInvoice(f)){ alert(`This invoice is waiting on ${approverNameFor(f)}.`); return; }
+  document.getElementById('inv-hold-overlay')?.remove();
+  const ov = document.createElement('div'); ov.className='modal-overlay'; ov.id='inv-hold-overlay'; ov.style.zIndex='1100';
+  ov.onclick = e=>{ if(e.target===ov) ov.remove(); };
+  const inp = 'width:100%;padding:10px 12px;border:1px solid var(--border-2);border-radius:var(--radius-sm);font-size:14px;font-family:inherit;background:var(--bg);box-sizing:border-box';
+  ov.innerHTML = `<div class="modal-sheet" style="max-width:420px">
+    <div class="sheet-handle"></div>
+    <div class="sheet-title">⏸ Put invoice on hold</div>
+    <div style="background:var(--accent);border-radius:var(--radius-sm);padding:10px;margin-bottom:14px;font-size:13px"><strong>${escEst(f.vendorName||f.fileName)}</strong> · ${f.amount?'$'+Number(f.amount).toLocaleString('en-US',{minimumFractionDigits:2}):'—'} · ${escEst(f.projectName)}</div>
+    <div class="form-group"><label class="form-label">Remind me on (optional)</label>
+      <input type="date" id="inv-hold-date" style="${inp}" value="${escEst(f.holdUntil||'')}" min="${new Date().toLocaleDateString('en-CA')}">
+      <div style="font-size:11px;color:var(--text-3);margin-top:4px">On this day it goes back in your approvals bell.</div></div>
+    <div class="form-group"><label class="form-label">Why it's on hold (optional)</label>
+      <input type="text" id="inv-hold-note" style="${inp}" placeholder="e.g. waiting on the field work to be finished" value="${escEst(f.holdNote||'')}"></div>
+    <div class="sheet-actions">
+      <button class="btn-cancel" onclick="document.getElementById('inv-hold-overlay').remove()">Cancel</button>
+      <button class="btn-save" id="inv-hold-save">Put on hold</button>
+    </div></div>`;
+  document.body.appendChild(ov);
+  ov.querySelector('#inv-hold-save').onclick = async function(){
+    this.textContent='Saving...'; this.disabled=true;
+    try{
+      await sbFetch('PATCH', `/rest/v1/invoice_files?id=eq.${id}`, {
+        approval_status:'on_hold', hold_until: document.getElementById('inv-hold-date').value || null,
+        hold_note: document.getElementById('inv-hold-note').value.trim() || null,
+        held_by: currentUser?.email||'', held_at: new Date().toISOString(),
+      });
+      ov.remove(); await invAfterStatusChange();
+    }catch(e){ alert('Could not put on hold: '+e.message); this.textContent='Put on hold'; this.disabled=false; }
+  };
+}
+async function releaseInvoiceHold(id){
+  const f = invoiceFiles.find(x=>x.id===id); if(!f) return;
+  if(!canApproveInvoice(f)){ alert(`This invoice is waiting on ${approverNameFor(f)}.`); return; }
+  try{ await sbFetch('PATCH', `/rest/v1/invoice_files?id=eq.${id}`, { approval_status:'pending', hold_until:null }); await invAfterStatusChange(); }
+  catch(e){ alert('Could not take it off hold: '+e.message); }
+}
+async function invAfterStatusChange(){
+  await loadInvoices();
+  updateApprovalBell();
+  if(view==='inv-approval') renderInvApproval(); else if(view==='invoices') renderInvoiceList();
+}
+
 async function approveInvoice(id){
   const f = invoiceFiles.find(x=>x.id===id);
   if(!f) return;
@@ -14051,6 +14137,7 @@ async function approveInvoice(id){
       approval_status: 'approved',
       approved_by: currentUser?.email||'',
       approved_at: new Date().toISOString(),
+      hold_until: null,
     });
     // Now send to Dropbox
     const res = await fetch(`https://pldlvtlbgxizbppaliag.supabase.co/storage/v1/object/sign/invoices/${f.filePath}`, {
@@ -14094,6 +14181,7 @@ async function rejectInvoice(id){
     approved_by: currentUser?.email||'',
     approved_at: new Date().toISOString(),
     approval_notes: reason,
+    hold_until: null,
   });
   await loadInvoices();
   updateApprovalBell();
@@ -14123,6 +14211,10 @@ async function loadInvoices(){
       approvedBy: r.approved_by||'',
       approvedAt: r.approved_at||'',
       approvalNotes: r.approval_notes||'',
+      holdUntil: r.hold_until||'',
+      holdNote: r.hold_note||'',
+      heldBy: r.held_by||'',
+      heldAt: r.held_at||'',
     }));
     invoiceLoaded = true;
     updateApprovalBell();
@@ -15288,7 +15380,15 @@ function renderInvoiceList(){
         <div style="font-size:12px;color:#92400e;font-weight:500">⏳ Pending approval from Dan Haller before sending to Dropbox</div>
         ${canApprove?`<div style="display:flex;gap:6px">
           <button id="approve-btn-${safe}" onclick="approveInvoice('${safe}')" style="padding:4px 12px;background:var(--green);color:#fff;border:none;border-radius:var(--radius-sm);font-size:12px;font-weight:600;cursor:pointer">✓ Approve</button>
+          <button onclick="holdInvoice('${safe}')" style="padding:4px 12px;background:none;border:1px solid #c4b5fd;border-radius:var(--radius-sm);font-size:12px;cursor:pointer;color:#6d28d9">⏸ Hold</button>
           <button onclick="rejectInvoice('${safe}')" style="padding:4px 12px;background:none;border:1px solid #fca5a5;border-radius:var(--radius-sm);font-size:12px;cursor:pointer;color:#dc2626">✕ Reject</button>
+        </div>`:''}
+      </div>`:''}
+      ${f.approvalStatus==='on_hold'?`<div style="background:#f5f3ff;border:1px solid #ddd6fe;border-top:none;border-radius:0 0 var(--radius) var(--radius);padding:8px 14px;display:flex;justify-content:space-between;align-items:center;gap:10px">
+        <div>${invHoldLine(f)}</div>
+        ${canApprove?`<div style="display:flex;gap:6px">
+          <button id="approve-btn-${safe}" onclick="approveInvoice('${safe}')" style="padding:4px 12px;background:var(--green);color:#fff;border:none;border-radius:var(--radius-sm);font-size:12px;font-weight:600;cursor:pointer">✓ Approve</button>
+          <button onclick="releaseInvoiceHold('${safe}')" style="padding:4px 10px;background:none;border:1px solid var(--border);border-radius:var(--radius-sm);font-size:12px;cursor:pointer">↩ Back to pending</button>
         </div>`:''}
       </div>`:''}
       ${f.approvalStatus==='rejected'?`<div style="background:#fef2f2;border:1px solid #fca5a5;border-top:none;border-radius:0 0 var(--radius) var(--radius);padding:8px 14px;font-size:12px;color:#dc2626">

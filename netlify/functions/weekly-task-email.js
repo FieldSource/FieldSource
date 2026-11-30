@@ -1,8 +1,12 @@
 // netlify/functions/weekly-task-email.js
-// Monday 9 AM Eastern: emails each person their week from the tracker.
-//   - Their tasks, questions to chase and coordination items that are overdue or due this week (through Sunday)
-//   - On projects where they're the Project manager: everyone else's items that are overdue or due this week
-//   - Invoices on hold that they put on hold or are the approver for, with the remind-me date
+// Monday 9 AM Eastern: emails each person what needs them this week. Four kinds of items:
+//   1. Time-off requests still pending, to whoever approves them (same rules as the tracker's bell:
+//      Jake for Luanne and Ali, Matt for everyone else, Ryan for everyone)
+//   2. Vendor invoices pending or on hold, to the project's approver (from Invoice Approvals rules),
+//      whoever put it on hold, and Jake (who sees every invoice in the bell)
+//   3. Design team work that's overdue or due this week: tasks, questions to chase and coordination items,
+//      to the person they belong to, plus "On projects you manage" for each project's Project manager
+//   4. Vendor documents needed, to Ali: new vendors to review, missing or expired W-9 / COI / BWC, and documents expiring within 30 days
 // People with nothing get no email. Sent from Jake's connected Gmail (Ryan's if Jake's isn't connected).
 // Also runs on demand from the tracker ("Email me my Monday email" in My work): sends only to the person who clicked.
 
@@ -10,17 +14,27 @@ const SUPABASE_URL = 'https://pldlvtlbgxizbppaliag.supabase.co';
 const SB_KEY = process.env.SUPABASE_SERVICE_KEY;
 const TRACKER_URL = 'https://fieldsourcetracker.netlify.app';
 const SENDERS = ['jake@fieldsourceohio.com', 'ryan@fieldsourceohio.com'];
-// Same list as PM_OWNERS in index.html: these people get their tasks. Robert has no tracker email yet, so he gets no email.
-const PEOPLE = [
+// Design team: same list as PM_OWNERS in index.html (tasks are stored by first name). Robert has no tracker email yet.
+const DESIGN = [
   { name: 'Ryan', email: 'ryan@fieldsourceohio.com' },
   { name: 'Brian', email: 'brian@fieldsourceohio.com' },
   { name: 'Wes', email: 'wes@fieldsourceohio.com' },
   { name: 'Robert', email: '' },
   { name: 'Jake', email: 'jake@fieldsourceohio.com' },
 ];
+const NAMES = { 'jake@fieldsourceohio.com': 'Jake', 'ryan@fieldsourceohio.com': 'Ryan', 'brian@fieldsourceohio.com': 'Brian', 'wes@fieldsourceohio.com': 'Wes',
+  'matt@fieldsourceohio.com': 'Matt', 'gibson@fieldsourceohio.com': 'Ali', 'haller@fieldsourceohio.com': 'Dan', 'luanne@fieldsourceohio.com': 'Luanne' };
+const ALI = 'gibson@fieldsourceohio.com';
+const SEES_ALL_INVOICES = 'jake@fieldsourceohio.com';
+// Time-off approvers (same as TO_NOTIFY_RULES in index.html)
+const TO_JAKE_PEOPLE = ['luanne', 'ali', 'gibson'];
+const TIME_OFF_RULES = {
+  'jake@fieldsourceohio.com': p => TO_JAKE_PEOPLE.includes(String(p || '').trim().toLowerCase()),
+  'matt@fieldsourceohio.com': p => !TO_JAKE_PEOPLE.includes(String(p || '').trim().toLowerCase()),
+  'ryan@fieldsourceohio.com': () => true,
+};
+const VEND_KINDS = { w9: 'W-9', coi: 'COI', bwc: 'BWC' };
 
-// Invoice approvers who aren't in the list above still get an email about invoices on hold. First names for the greeting:
-const OTHER_NAMES = { 'haller@fieldsourceohio.com': 'Dan', 'matt@fieldsourceohio.com': 'Matt', 'gibson@fieldsourceohio.com': 'Ali' };
 const json = (code, obj) => ({ statusCode: code, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(obj) });
 async function sb(path) {
   const r = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, { headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}` } });
@@ -41,84 +55,134 @@ async function gmailToken() {
 
 const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const money = n => '$' + (Number(n) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const fmt = d => d ? new Date(d + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) : '';
+const fmt = d => d ? new Date(String(d).slice(0, 10) + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) : '';
+const low = s => String(s || '').trim().toLowerCase();
 function etToday() { return new Date().toLocaleDateString('en-CA', { timeZone: 'America/New_York' }); }
 function addDays(iso, n) { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
 function weekEnd(today) { const dow = new Date(today + 'T12:00:00Z').getUTCDay(); return addDays(today, dow === 0 ? 0 : 7 - dow); } // through Sunday
 const qOpen = q => !['Resolved', 'Answered', 'Dropped'].includes(q.status);
 
 async function loadData() {
-  const [projects, items, questions, coord, held, rules] = await Promise.all([
+  const [projects, items, parents, questions, coord, invoices, rules, timeOff, vendors, vendorDocs] = await Promise.all([
     sb('pm_projects?status=neq.Complete&select=id,name,status,manager'),
-    sb('pm_items?status=neq.done&type=neq.phase&select=id,project_id,parent_id,type,title,owner,assigned_to,start_date,due_date,party,party_name,status'),
+    sb('pm_items?status=neq.done&type=neq.phase&select=id,project_id,type,title,owner,assigned_to,start_date,due_date,party,party_name'),
+    sb('pm_items?select=parent_id&parent_id=not.is.null'),
     sb('pm_questions?select=id,project_id,question,asked_of,owner,due_date,status'),
     sb('coordination_items?status=neq.complete&select=id,project_id,title,due_date,assigned_to,created_by,priority'),
-    sb('invoice_files?approval_status=eq.on_hold&select=id,project_name,vendor_name,amount,invoice_num,hold_until,hold_note,held_by'),
+    sb('invoice_files?approval_status=in.(pending,on_hold)&select=id,project_name,vendor_name,amount,invoice_num,invoice_date,uploaded_at,approval_status,hold_until,hold_note,held_by'),
     sb('invoice_approvers?select=project,approver_email,active'),
+    sb('time_off?status=eq.Pending&select=id,person,start_date,end_date,note,requested_by'),
+    sb('vendors?archived=not.is.true&select=id,name,reviewed_at,needs_w9,needs_coi,needs_bwc,last_requested_at,contact_email'),
+    sb('vendor_docs?select=vendor_id,kind,expires_on,created_at'),
   ]);
-  // Only leaf tasks (no children), like My work in the tracker
-  const allParents = new Set((await sb('pm_items?select=parent_id&parent_id=not.is.null')).map(r => r.parent_id));
-  return { projects, items: items.filter(i => !allParents.has(i.id)), questions: questions.filter(qOpen), coord, held, rules };
+  const parentIds = new Set(parents.map(r => r.parent_id));   // only leaf tasks, like My work
+  return { projects, items: items.filter(i => !parentIds.has(i.id)), questions: questions.filter(qOpen), coord, invoices, rules, timeOff, vendors, vendorDocs };
 }
 
 // The approval rule that covers a project: the longest rule name contained in it (same as the tracker)
 function ruleFor(rules, projectName) {
-  const n = String(projectName || '').trim().toLowerCase(); if (!n) return null;
-  return rules.filter(r => r.active !== false && r.project && n.includes(String(r.project).toLowerCase())).sort((a, b) => b.project.length - a.project.length)[0] || null;
+  const n = low(projectName); if (!n) return null;
+  return rules.filter(r => r.active !== false && r.project && n.includes(low(r.project))).sort((a, b) => b.project.length - a.project.length)[0] || null;
+}
+// Same as vendDocState / vendStatus in index.html
+function vendorNeeds(v, docs, today) {
+  if (!v.reviewed_at) return { status: 'review', issues: ['new vendor: confirm what they need'] };
+  const issues = []; let expiring = false;
+  for (const k of Object.keys(VEND_KINDS)) {
+    if (!v['needs_' + k]) continue;
+    const d = docs.filter(x => x.vendor_id === v.id && x.kind === k).sort((a, b) => String(b.expires_on || '9999').localeCompare(String(a.expires_on || '9999')) || String(b.created_at).localeCompare(String(a.created_at)))[0];
+    if (!d) { issues.push(`missing ${VEND_KINDS[k]}`); continue; }
+    if (k === 'w9' || !d.expires_on) continue;
+    const days = Math.round((new Date(d.expires_on + 'T12:00:00') - new Date(today + 'T12:00:00')) / 864e5);
+    if (days < 0) issues.push(`${VEND_KINDS[k]} expired ${fmt(d.expires_on)}`);
+    else if (days <= 30) { issues.push(`${VEND_KINDS[k]} expires ${fmt(d.expires_on)}`); expiring = true; }
+  }
+  if (!issues.length) return null;
+  return { status: issues.some(i => /missing|expired/.test(i)) ? 'missing' : 'expiring', issues };
 }
 
 function buildFor(person, data, today) {
-  const wkEnd = weekEnd(today);
-  const proj = new Map(data.projects.map(p => [p.id, p]));
-  const nameByEmail = e => (PEOPLE.find(p => p.email && p.email.toLowerCase() === String(e || '').toLowerCase()) || {}).name || OTHER_NAMES[String(e || '').toLowerCase()] || '';
-  const all = [];
-  for (const i of data.items) { const p = proj.get(i.project_id); if (!p) continue; const date = i.due_date || i.start_date;
-    all.push({ kind: 'task', who: i.owner || i.assigned_to || '', also: i.assigned_to, title: i.title, project: p, date, ext: i.party === 'client' || i.party === 'sub' ? (i.party_name || (i.party === 'client' ? 'client' : 'sub')) : '' }); }
-  for (const q of data.questions) { const p = proj.get(q.project_id); if (!p) continue;
-    all.push({ kind: 'question', who: q.owner || '', title: q.question, project: p, date: q.due_date, ext: q.asked_of || '' }); }
-  for (const c of data.coord) { const p = proj.get(c.project_id); if (!p) continue;
-    all.push({ kind: 'coord', who: c.assigned_to || nameByEmail(c.created_by), title: c.title, project: p, date: c.due_date, high: c.priority === 'high' }); }
-
-  const inWindow = x => x.date && x.date <= wkEnd;           // overdue or due this week
-  const mineTest = x => x.who === person.name || x.also === person.name;
-  const mine = all.filter(x => mineTest(x) && inWindow(x));
-  const team = all.filter(x => x.project.manager === person.name && !mineTest(x) && inWindow(x));
-  const held = data.held.filter(f => String(f.held_by || '').toLowerCase() === person.email.toLowerCase()
-    || String((ruleFor(data.rules, f.project_name) || {}).approver_email || '').toLowerCase() === person.email.toLowerCase())
-    .sort((a, b) => (a.hold_until || '9').localeCompare(b.hold_until || '9'));
-
-  const overdue = l => l.filter(x => x.date < today).sort((a, b) => a.date.localeCompare(b.date));
-  const thisWeek = l => l.filter(x => x.date >= today).sort((a, b) => a.date.localeCompare(b.date));
-  const counts = { overdue: overdue(mine).length, week: thisWeek(mine).length, team: team.length, held: held.length };
-  if (!counts.overdue && !counts.week && !counts.team && !counts.held) return null;
-
-  const icon = { task: '', question: '❓ ', coord: '🤝 ' };
-  const label = { task: 'Task', question: 'Question to chase', coord: 'Coordination' };
+  const me = low(person.email), wkEnd = weekEnd(today);
+  const nameOf = e => NAMES[low(e)] || (DESIGN.find(p => low(p.email) === low(e)) || {}).name || '';
   const td = 'padding:7px 8px;border-bottom:1px solid #e5e7eb;font-size:13px;vertical-align:top';
-  const rows = (l, showWho) => l.map(x => `<tr>
-      <td style="${td};width:92px;white-space:nowrap;${x.date < today ? 'color:#b91c1c;font-weight:600' : ''}">${fmt(x.date)}</td>
-      <td style="${td}">${icon[x.kind]}${esc(x.title)}${x.high ? ' <span style="color:#991b1b;font-size:11px;font-weight:700">HIGH</span>' : ''}
-        <div style="font-size:11px;color:#6b7280">${esc(x.project.name)} · ${label[x.kind]}${x.ext ? ' · waiting on ' + esc(x.ext) : ''}${showWho ? ' · ' + esc(x.who || 'no owner') : ''}</div></td></tr>`).join('');
-  const section = (title, color, l, showWho) => l.length ? `<h3 style="font-size:14px;margin:20px 0 6px;color:${color}">${title} (${l.length})</h3>
-    <table style="border-collapse:collapse;width:100%">${rows(l, showWho)}</table>` : '';
-  const heldRows = held.map(f => { const due = f.hold_until && f.hold_until <= wkEnd;
-    return `<tr><td style="${td}"><b>${esc(f.vendor_name || 'Invoice')}</b>${f.invoice_num ? ' · #' + esc(f.invoice_num) : ''}
-      <div style="font-size:11px;color:#6b7280">${esc(f.project_name)}${f.hold_note ? ' · ' + esc(f.hold_note) : ''}${nameByEmail(f.held_by) && nameByEmail(f.held_by) !== person.name ? ' · held by ' + esc(nameByEmail(f.held_by)) : ''}</div></td>
-      <td style="${td};text-align:right;font-weight:600;white-space:nowrap">${money(f.amount)}</td>
-      <td style="${td};white-space:nowrap;${due ? 'color:#b91c1c;font-weight:600' : 'color:#6b7280'}">${f.hold_until ? (due ? '⏰ remind ' : 'remind ') + fmt(f.hold_until) : 'no reminder'}</td></tr>`; }).join('');
+  const sub = 'font-size:11px;color:#6b7280';
+  const h3 = (title, color, n) => `<h3 style="font-size:14px;margin:22px 0 6px;color:${color}">${title} (${n})</h3>`;
+  const table = rows => `<table style="border-collapse:collapse;width:100%">${rows}</table>`;
+  const parts = [], subject = [];
 
+  // 1. Time off waiting on this person
+  const toRule = TIME_OFF_RULES[me];
+  const timeOff = toRule ? data.timeOff.filter(e => toRule(e.person)).sort((a, b) => String(a.start_date).localeCompare(String(b.start_date))) : [];
+  if (timeOff.length) {
+    parts.push(h3('🗓 Time off waiting for your approval', '#b91c1c', timeOff.length) + table(timeOff.map(e => { const started = e.start_date && e.start_date <= today;
+      return `<tr><td style="${td}"><b>${esc(e.person)}</b>${e.note ? `<div style="${sub}">${esc(e.note)}</div>` : ''}${e.requested_by && e.requested_by !== e.person ? `<div style="${sub}">Requested by ${esc(e.requested_by)}</div>` : ''}</td>
+        <td style="${td};white-space:nowrap;${started ? 'color:#b91c1c;font-weight:600' : ''}">${fmt(e.start_date)}${e.end_date && e.end_date !== e.start_date ? ' – ' + fmt(e.end_date) : ''}${started ? '<div style="font-size:11px">already started</div>' : ''}</td></tr>`; }).join('')));
+    subject.push(`${timeOff.length} time-off request${timeOff.length === 1 ? '' : 's'}`);
+  }
+
+  // 2. Invoices pending or on hold
+  const invs = data.invoices.filter(f => me === SEES_ALL_INVOICES || low((ruleFor(data.rules, f.project_name) || {}).approver_email) === me || low(f.held_by) === me);
+  const pend = invs.filter(f => f.approval_status === 'pending').sort((a, b) => String(a.uploaded_at).localeCompare(String(b.uploaded_at)));
+  const held = invs.filter(f => f.approval_status === 'on_hold').sort((a, b) => (a.hold_until || '9').localeCompare(b.hold_until || '9'));
+  const invRow = (f, right) => `<tr><td style="${td}"><b>${esc(f.vendor_name || 'Invoice')}</b>${f.invoice_num ? ' · #' + esc(f.invoice_num) : ''}<div style="${sub}">${esc(f.project_name)}${(() => { const a = nameOf((ruleFor(data.rules, f.project_name) || {}).approver_email); return a && me === SEES_ALL_INVOICES && low((ruleFor(data.rules, f.project_name) || {}).approver_email) !== me ? ' · approver: ' + esc(a) : ''; })()}${f.hold_note ? ' · ' + esc(f.hold_note) : ''}</div></td>
+      <td style="${td};text-align:right;font-weight:600;white-space:nowrap">${money(f.amount)}</td><td style="${td};white-space:nowrap">${right}</td></tr>`;
+  if (pend.length) {
+    parts.push(h3('🧾 Invoices waiting for approval', '#b45309', pend.length) + table(pend.map(f => invRow(f, `<span style="color:#6b7280">in since ${fmt(f.uploaded_at)}</span>`)).join('')));
+    subject.push(`${pend.length} invoice${pend.length === 1 ? '' : 's'} to approve`);
+  }
+  if (held.length) {
+    parts.push(h3('⏸ Invoices on hold', '#6d28d9', held.length) + table(held.map(f => { const due = f.hold_until && f.hold_until <= wkEnd;
+      return invRow(f, `<span style="${due ? 'color:#b91c1c;font-weight:600' : 'color:#6b7280'}">${f.hold_until ? (due ? '⏰ remind ' : 'remind ') + fmt(f.hold_until) : 'no reminder'}</span>${nameOf(f.held_by) && low(f.held_by) !== me ? `<div style="${sub}">held by ${esc(nameOf(f.held_by))}</div>` : ''}`); }).join('')));
+    subject.push(`${held.length} invoice${held.length === 1 ? '' : 's'} on hold`);
+  }
+
+  // 3. Design team work
+  const designName = (DESIGN.find(p => low(p.email) === me) || {}).name;
+  if (designName) {
+    const proj = new Map(data.projects.map(p => [p.id, p]));
+    const all = [];
+    for (const i of data.items) { const p = proj.get(i.project_id); if (!p) continue;
+      all.push({ kind: 'task', who: i.owner || i.assigned_to || '', also: i.assigned_to, title: i.title, project: p, date: i.due_date || i.start_date, ext: i.party === 'client' || i.party === 'sub' ? (i.party_name || (i.party === 'client' ? 'client' : 'sub')) : '' }); }
+    for (const q of data.questions) { const p = proj.get(q.project_id); if (!p) continue; all.push({ kind: 'question', who: q.owner || '', title: q.question, project: p, date: q.due_date, ext: q.asked_of || '' }); }
+    for (const c of data.coord) { const p = proj.get(c.project_id); if (!p) continue; all.push({ kind: 'coord', who: c.assigned_to || nameOf(c.created_by), title: c.title, project: p, date: c.due_date, high: c.priority === 'high' }); }
+    const inWindow = x => x.date && x.date <= wkEnd;
+    const isMine = x => x.who === designName || x.also === designName;
+    const mine = all.filter(x => isMine(x) && inWindow(x)), team = all.filter(x => x.project.manager === designName && !isMine(x) && inWindow(x));
+    const byDate = (a, b) => a.date.localeCompare(b.date);
+    const overdue = mine.filter(x => x.date < today).sort(byDate), week = mine.filter(x => x.date >= today).sort(byDate);
+    const teamList = [...team.filter(x => x.date < today).sort(byDate), ...team.filter(x => x.date >= today).sort(byDate)];
+    const icon = { task: '', question: '❓ ', coord: '🤝 ' }, label = { task: 'Task', question: 'Question to chase', coord: 'Coordination' };
+    const rows = (l, showWho) => l.map(x => `<tr><td style="${td};width:92px;white-space:nowrap;${x.date < today ? 'color:#b91c1c;font-weight:600' : ''}">${fmt(x.date)}</td>
+      <td style="${td}">${icon[x.kind]}${esc(x.title)}${x.high ? ' <span style="color:#991b1b;font-size:11px;font-weight:700">HIGH</span>' : ''}<div style="${sub}">${esc(x.project.name)} · ${label[x.kind]}${x.ext ? ' · waiting on ' + esc(x.ext) : ''}${showWho ? ' · ' + esc(x.who || 'no owner') : ''}</div></td></tr>`).join('');
+    if (overdue.length) parts.push(h3('⚠ Your overdue work', '#b91c1c', overdue.length) + table(rows(overdue)));
+    if (week.length) parts.push(h3('Your work due this week', '#1e5631', week.length) + table(rows(week)));
+    if (teamList.length) parts.push(h3('On projects you manage', '#1d4ed8', teamList.length) + table(rows(teamList, true)));
+    if (overdue.length) subject.push(`${overdue.length} overdue`);
+    if (week.length) subject.push(`${week.length} due this week`);
+    if (teamList.length) subject.push(`${teamList.length} on your projects`);
+  }
+
+  // 4. Vendor documents needed (Ali)
+  if (me === ALI) {
+    const order = { review: 0, missing: 1, expiring: 2 };
+    const vend = data.vendors.map(v => ({ v, n: vendorNeeds(v, data.vendorDocs, today) })).filter(x => x.n)
+      .sort((a, b) => order[a.n.status] - order[b.n.status] || a.v.name.localeCompare(b.v.name));
+    if (vend.length) {
+      parts.push(h3('📄 Vendor documents needed', '#b45309', vend.length) + table(vend.map(({ v, n }) => `<tr><td style="${td}"><b>${esc(v.name)}</b><div style="${sub}">${esc(n.issues.join(', '))}</div></td>
+        <td style="${td};white-space:nowrap;${!v.last_requested_at && n.status !== 'review' ? 'color:#b91c1c;font-weight:600' : 'color:#6b7280'}">${n.status === 'review' ? 'review in tracker' : v.last_requested_at ? 'requested ' + fmt(v.last_requested_at) : 'not requested yet'}</td></tr>`).join('')));
+      subject.push(`${vend.length} vendor${vend.length === 1 ? '' : 's'} need documents`);
+    }
+  }
+
+  if (!parts.length) return null;
+  const greet = person.name || nameOf(person.email);
   const html = `<div style="font-family:Arial,Helvetica,sans-serif;color:#222;max-width:720px">
-    <p>Good morning${person.name ? ' ' + esc(person.name) : ''},</p>
-    <p>Here's your week in the tracker, ${fmt(today)} through ${fmt(wkEnd)}.</p>
-    ${section('⚠ Overdue', '#b91c1c', overdue(mine), false)}
-    ${section('Due this week', '#1e5631', thisWeek(mine), false)}
-    ${section('On projects you manage', '#1d4ed8', [...overdue(team), ...thisWeek(team)], true)}
-    ${held.length ? `<h3 style="font-size:14px;margin:20px 0 6px;color:#6d28d9">⏸ Invoices on hold (${held.length})</h3>
-      <table style="border-collapse:collapse;width:100%">${heldRows}</table>` : ''}
-    <p style="margin-top:22px"><a href="${TRACKER_URL}" style="background:#1e5631;color:#fff;padding:9px 16px;border-radius:6px;text-decoration:none;font-size:13px;font-weight:600">Open the tracker</a></p>
-    <p style="font-size:12px;color:#6b7280">Only items with a date show here. Anything without a due date is in My work in the tracker.</p></div>`;
-  const bits = [counts.overdue && `${counts.overdue} overdue`, counts.week && `${counts.week} due this week`, counts.team && `${counts.team} on your projects`, counts.held && `${counts.held} invoice${counts.held === 1 ? '' : 's'} on hold`].filter(Boolean);
-  return { to: person.email, name: person.name, subject: `Your week: ${bits.join(', ')}`, html, counts };
+    <p>Good morning${greet ? ' ' + esc(greet) : ''},</p>
+    <p>Here's what's waiting on you in the tracker this week (${fmt(today)} – ${fmt(wkEnd)}).</p>
+    ${parts.join('\n')}
+    <p style="margin-top:24px"><a href="${TRACKER_URL}" style="background:#1e5631;color:#fff;padding:9px 16px;border-radius:6px;text-decoration:none;font-size:13px;font-weight:600">Open the tracker</a></p>
+    ${designName ? '<p style="font-size:12px;color:#6b7280">Design work shows here only when it has a date. Anything without a date is in My work in the tracker.</p>' : ''}</div>`;
+  return { to: person.email, name: greet, subject: `Your week: ${subject.join(', ')}`, html };
 }
 
 async function sendGmail(g, e) {
@@ -134,18 +198,17 @@ async function sendGmail(g, e) {
 async function run({ onlyEmail = null, preview = false } = {}) {
   const today = etToday();
   const data = await loadData();
-  // Everyone in PEOPLE, plus anyone who holds or approves an invoice that's on hold
-  const people = PEOPLE.filter(p => p.email).map(p => ({ ...p }));
-  const add = e => { e = String(e || '').toLowerCase(); if (e && !people.some(p => p.email.toLowerCase() === e)) people.push({ name: OTHER_NAMES[e] || '', email: e }); };
-  for (const f of data.held) { add(f.held_by); add((ruleFor(data.rules, f.project_name) || {}).approver_email); }
-  const targets = people.filter(p => !onlyEmail || p.email.toLowerCase() === onlyEmail.toLowerCase());
-  const emails = targets.map(p => buildFor(p, data, today)).filter(Boolean);
-  if (preview) return { today, emails };
-  if (!emails.length) return { sent: 0, reason: onlyEmail ? 'Nothing overdue, due this week, or on hold for you.' : 'Nothing to send this week.' };
+  // Everyone who could have something: design team, time-off approvers, Ali, invoice approvers and whoever put invoices on hold
+  const emails = new Set([...DESIGN.map(p => p.email), ...Object.keys(TIME_OFF_RULES), ALI, SEES_ALL_INVOICES].filter(Boolean).map(low));
+  for (const f of data.invoices) { if (f.held_by) emails.add(low(f.held_by)); const r = ruleFor(data.rules, f.project_name); if (r && r.approver_email) emails.add(low(r.approver_email)); }
+  const targets = [...emails].filter(e => !onlyEmail || e === low(onlyEmail)).map(e => ({ email: e, name: NAMES[e] || '' }));
+  const out = targets.map(p => buildFor(p, data, today)).filter(Boolean);
+  if (preview) return { today, emails: out };
+  if (!out.length) return { sent: 0, reason: onlyEmail ? 'Nothing is waiting on you this week, so there is no email to send.' : 'Nothing to send this week.' };
   const g = await gmailToken();
   if (!g) return { sent: 0, reason: 'Neither Jake nor Ryan has connected Gmail in the tracker.' };
   const results = [];
-  for (const e of emails) { try { await sendGmail(g, e); results.push({ to: e.to, ok: true }); } catch (err) { results.push({ to: e.to, ok: false, error: err.message }); } }
+  for (const e of out) { try { await sendGmail(g, e); results.push({ to: e.to, ok: true }); } catch (err) { results.push({ to: e.to, ok: false, error: err.message }); } }
   return { sent: results.filter(r => r.ok).length, from: g.from, results };
 }
 
@@ -162,9 +225,9 @@ exports.handler = async function (event) {
     const token = ((event.headers.authorization || event.headers.Authorization || '').match(/^Bearer\s+(.+)$/) || [])[1];
     const u = token ? await (await fetch(`${SUPABASE_URL}/auth/v1/user`, { headers: { apikey: SB_KEY, Authorization: `Bearer ${token}` } })).json().catch(() => null) : null;
     if (!u || !u.email) return json(401, { error: 'Sign in to the tracker first.' });
-    const preview = /preview=1/.test(event.rawQuery || '') || (event.queryStringParameters || {}).preview === '1';
+    const preview = (event.queryStringParameters || {}).preview === '1';
     return json(200, await run({ onlyEmail: u.email, preview }));   // on demand: only ever your own email
   } catch (e) { return json(500, { error: e.message }); }
 };
 
-exports._test = { buildFor, weekEnd, run };
+exports._test = { buildFor, weekEnd, run, vendorNeeds };

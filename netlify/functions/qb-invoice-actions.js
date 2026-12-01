@@ -138,7 +138,8 @@ exports.handler = async function (event) {
       if (!String(b.subject || '').trim() || !String(b.body || '').trim()) throw new Error('The subject and message can\'t be empty.');
       const g = await gmailAccess(user.email); if (!g) throw new Error('Connect your Gmail first.');
       const enc = s => /[^\x20-\x7E]/.test(s) ? '=?UTF-8?B?' + Buffer.from(s).toString('base64') + '?=' : s;
-      const raw = Buffer.from([`From: ${g.from}`, `To: ${toList.join(', ')}`, ...(ccList.length ? [`Cc: ${ccList.join(', ')}`] : []), `Subject: ${enc(String(b.subject).trim())}`,
+      const replyTo = ok(String(b.reply_to || '').trim()) ? String(b.reply_to).trim() : '';   // vendor document requests: replies go to billing@ so the tracker can pick up the attachments
+      const raw = Buffer.from([`From: ${g.from}`, `To: ${toList.join(', ')}`, ...(ccList.length ? [`Cc: ${ccList.join(', ')}`] : []), ...(replyTo ? [`Reply-To: ${replyTo}`] : []), `Subject: ${enc(String(b.subject).trim())}`,
         'MIME-Version: 1.0', 'Content-Type: text/plain; charset="UTF-8"', 'Content-Transfer-Encoding: base64', '',
         Buffer.from(String(b.body)).toString('base64').replace(/(.{76})/g, '$1\r\n')].join('\r\n')).toString('base64url');
       const gr = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', { method: 'POST', headers: { Authorization: `Bearer ${g.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ raw }) });

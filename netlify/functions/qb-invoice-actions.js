@@ -139,14 +139,17 @@ exports.handler = async function (event) {
       const g = await gmailAccess(user.email); if (!g) throw new Error('Connect your Gmail first.');
       const enc = s => /[^\x20-\x7E]/.test(s) ? '=?UTF-8?B?' + Buffer.from(s).toString('base64') + '?=' : s;
       const replyTo = ok(String(b.reply_to || '').trim()) ? String(b.reply_to).trim() : '';   // vendor document requests: replies go to billing@ so the tracker can pick up the attachments
-      const raw = Buffer.from([`From: ${g.from}`, `To: ${toList.join(', ')}`, ...(ccList.length ? [`Cc: ${ccList.join(', ')}`] : []), ...(replyTo ? [`Reply-To: ${replyTo}`] : []), `Subject: ${enc(String(b.subject).trim())}`,
+      // Vendor requests can go out as "Field Source Billing <billing@…>" when the sender has added billing@ as a
+      // "Send mail as" address in their Gmail (Gmail falls back to their own address if they haven't)
+      const fromLine = b.from_billing && replyTo === 'billing@fieldsourceohio.com' ? `${enc('Field Source Billing')} <billing@fieldsourceohio.com>` : g.from;
+      const raw = Buffer.from([`From: ${fromLine}`, `To: ${toList.join(', ')}`, ...(ccList.length ? [`Cc: ${ccList.join(', ')}`] : []), ...(replyTo ? [`Reply-To: ${replyTo}`] : []), `Subject: ${enc(String(b.subject).trim())}`,
         'MIME-Version: 1.0', 'Content-Type: text/plain; charset="UTF-8"', 'Content-Transfer-Encoding: base64', '',
         Buffer.from(String(b.body)).toString('base64').replace(/(.{76})/g, '$1\r\n')].join('\r\n')).toString('base64url');
       const gr = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', { method: 'POST', headers: { Authorization: `Bearer ${g.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ raw }) });
       const gd = await gr.json().catch(() => ({}));
       if (!gr.ok) throw new Error(`Gmail didn't send it: ${(gd.error && gd.error.message) || gr.status}`);
       await logActivity(String(b.log_as || 'email_sent_gmail').slice(0, 40), user, { to: toList.join(', '), cc: ccList.join(', '), subject: String(b.subject).trim(), vendor_id: b.vendor_id || '', gmail_id: gd.id });
-      return json(200, { ok: true, sent_to: toList.join(', '), from: g.from });
+      return json(200, { ok: true, sent_to: toList.join(', '), from: fromLine === g.from ? g.from : 'billing@fieldsourceohio.com' });
     } catch (e) { return json(500, { error: e.message }); }
   }
   // Is this person's Gmail connection working right now? Used by the header button in the tracker.

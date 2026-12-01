@@ -404,6 +404,7 @@ main{padding:12px 16px 100px}
       <span style="font-size:20px">🔔</span>
       <span id="approval-badge" style="position:absolute;top:-4px;right:-6px;background:#dc2626;color:#fff;border-radius:99px;font-size:10px;font-weight:700;padding:1px 5px;min-width:16px;text-align:center">0</span>
     </div>
+    <button id="gmail-chip" onclick="gmailHeaderConnect()" style="display:none;font-size:12px;border-radius:99px;padding:4px 12px;cursor:pointer;font-family:'DM Sans',sans-serif;font-weight:600"></button>
     <div class="user-chip">
       <span id="header-user-name"></span>
       <button class="logout-btn" onclick="doLogout()">Sign out</button>
@@ -9421,6 +9422,35 @@ function renderSendDialog(){
       ${!info.can_send?'<span style="font-size:12px;color:var(--text-3)">Only Jake, Ryan and Ali can send.</span>' : gm && !(info.gmail_ready && info.gmail_from) ? '' : `<button class="btn-save" id="send-go" onclick="sendInvoiceConfirm()">${st.reminder||sent?'Send again…':'Send…'}</button>`}
     </div>`, 680);
 }
+// ── Gmail connection, always visible in the header ──
+// Red "✉ Reconnect Gmail" when it's broken or missing; a small "✉ ✓" when it works (click to reconnect anyway).
+const GMAIL_SENDERS = ['jake@fieldsourceohio.com','ryan@fieldsourceohio.com','gibson@fieldsourceohio.com','matt@fieldsourceohio.com','haller@fieldsourceohio.com'];
+let gmailCheckedAt = 0, gmailState = null;
+async function gmailHeaderCheck(force){
+  const chip = document.getElementById('gmail-chip'); if(!chip) return;
+  if(!currentUser || !GMAIL_SENDERS.includes((currentUser.email||'').toLowerCase())){ chip.style.display='none'; return; }
+  if(!force && Date.now()-gmailCheckedAt < 30*60*1000) return;
+  gmailCheckedAt = Date.now();
+  try{ gmailState = await invAction({ action:'gmail_check' }); }catch(e){ return; }   // can't reach the server: leave it as it was
+  if(!gmailState || gmailState.sends===false){ chip.style.display='none'; return; }
+  chip.style.display = '';
+  if(gmailState.ok){
+    chip.textContent = '✉ ✓'; chip.title = `Gmail connected (${gmailState.from}). Click to reconnect.`;
+    chip.style.cssText += ';background:none;color:var(--text-3);border:1px solid var(--border)';
+  } else {
+    chip.textContent = gmailState.connected ? '✉ Reconnect Gmail' : '✉ Connect Gmail';
+    chip.title = gmailState.reason || 'Emails from the tracker need your Gmail connected.';
+    chip.style.cssText += ';background:#fef2f2;color:#b91c1c;border:1px solid #fca5a5';
+  }
+}
+async function gmailHeaderConnect(){
+  if(typeof ensureFreshToken==='function') await ensureFreshToken();
+  window.open('/.netlify/functions/gmail-connect?t=' + encodeURIComponent(sbToken()), '_blank');
+  gmailCheckedAt = 0;   // check again when you come back to this tab
+}
+window.addEventListener('focus', ()=>{ if(currentUser) gmailHeaderCheck(false); });
+setInterval(()=>{ if(currentUser) gmailHeaderCheck(true); }, 6*60*60*1000);
+
 async function connectGmail(){
   sendSaveInputs();
   if(typeof ensureFreshToken==='function') await ensureFreshToken();
@@ -17466,6 +17496,7 @@ function showApp(){
   document.getElementById('login-screen').style.display = 'none';
   document.getElementById('main-header').style.display = '';
   setTimeout(()=>{ if(typeof fsInstallCheck==='function') fsInstallCheck(); }, 1500);
+  setTimeout(()=>{ if(typeof gmailHeaderCheck==='function') gmailHeaderCheck(true); }, 2500);
   document.getElementById('app-body').style.display = '';
   // Set user name in header
   const name = currentUser.email.split('@')[0];

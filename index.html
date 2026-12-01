@@ -9705,6 +9705,67 @@ async function loadVendors(){
     const [v, d] = await Promise.all([ sbFetch('GET','/rest/v1/vendors?select=*&order=name.asc&limit=2000'), sbFetch('GET','/rest/v1/vendor_docs?select=*&order=created_at.desc&limit=5000') ]);
     vendors = v||[]; vendorDocs = d||[]; vendorsLoaded = true; window._vendErr = '';
   }catch(e){ vendorsLoaded = true; window._vendErr = e.message; }
+  try{ vendInbox = (await sbFetch('GET','/rest/v1/vendor_doc_inbox?status=eq.review&select=*&order=received_at.desc'))||[]; }catch(e){ vendInbox = []; }
+}
+// ---- Documents vendors emailed back (to billing@, picked up automatically): check, then file ----
+const VEND_DOCS_REPLY_TO = 'billing@fieldsourceohio.com';
+let vendInbox = [];
+function vendInboxHtml(){
+  if(!vendInbox.length) return '';
+  const esc = escEst, inp = 'font-size:12px;padding:5px 7px;border:1px solid var(--border-2);border-radius:6px;font-family:inherit;background:var(--bg)';
+  const kinds = [['w9','W-9'],['coi','COI'],['bwc','BWC'],['other','Other']];
+  const how = { ref:'answered our request', sender:'from their email address', domain:'from their company email', name:'by the name on the document', none:'' };
+  return `<div style="background:var(--surface);border:2px solid #93c5fd;border-radius:var(--radius);padding:14px;margin-bottom:14px">
+    <div style="font-size:14px;font-weight:700;margin-bottom:2px">📥 Documents received by email (${vendInbox.length})</div>
+    <div style="font-size:12px;color:var(--text-3);margin-bottom:10px">Vendors replied to ${VEND_DOCS_REPLY_TO} with these. Claude read them; check the vendor, type and dates, then file them. Nothing counts on the vendor until it's filed.</div>
+    ${vendInbox.map(x=>{ const d = x.doc||{}, reading = !x.kind && !d.notes;
+      return `<div style="border-top:1px solid var(--border);padding:10px 0;display:grid;grid-template-columns:minmax(220px,1.4fr) minmax(260px,2fr) auto;gap:10px;align-items:start">
+        <div><div style="font-size:13px;font-weight:600"><a style="cursor:pointer;color:var(--green-dark)" onclick="vendInboxOpen('${x.id}')">📄 ${esc(x.file_name)}</a></div>
+          <div style="font-size:11px;color:var(--text-3)">${esc(x.from_name||'')} ${esc(x.from_email||'')} · ${new Date(x.received_at).toLocaleDateString('en-US',{month:'short',day:'numeric'})}</div>
+          <div style="font-size:11px;color:var(--text-3)">${esc(x.subject||'')}</div></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+          <select style="${inp};max-width:220px" onchange="vendInboxSet('${x.id}',{vendor_id:this.value||null,match_how:this.value?'picked':'none'})"><option value="">⚠ Pick the vendor</option>${vendors.filter(v=>!v.archived).map(v=>`<option value="${v.id}"${v.id===x.vendor_id?' selected':''}>${esc(v.name)}</option>`).join('')}</select>
+          <select style="${inp}" onchange="vendInboxSet('${x.id}',{kind:this.value})">${reading?'<option>reading…</option>':''}${kinds.map(k=>`<option value="${k[0]}"${k[0]===x.kind?' selected':''}>${k[1]}</option>`).join('')}</select>
+          <label style="font-size:11px;color:var(--text-3)">Expires <input type="date" style="${inp}" value="${x.expires_on||''}" onchange="vendInboxSet('${x.id}',{expires_on:this.value||null})"></label>
+          <div style="width:100%;font-size:11px;color:var(--text-3)">${x.vendor_id&&how[x.match_how]?'Matched: '+how[x.match_how]+'. ':''}${d.insured_name?'Name on it: '+esc(d.insured_name)+'. ':''}${d.additional_insured_field_source===false?'<b style="color:#b91c1c">Doesn’t name Field Source as additional insured.</b> ':''}${d.notes?esc(d.notes):''}${reading?'Claude is still reading it; refresh in a minute.':''}</div></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="site-chip active" style="padding:5px 12px;font-size:12px" onclick="vendInboxFile('${x.id}')">✓ File it</button>
+          <button class="site-chip" style="padding:5px 10px;font-size:12px;color:#b91c1c" onclick="vendInboxDismiss('${x.id}')">✕ Not needed</button></div></div>`; }).join('')}
+  </div>`;
+}
+async function vendInboxSet(id, fields){
+  try{ await sbFetch('PATCH', `/rest/v1/vendor_doc_inbox?id=eq.${id}`, fields); Object.assign(vendInbox.find(x=>x.id===id)||{}, fields); }
+  catch(e){ alert('Could not save: '+e.message); }
+}
+async function vendInboxOpen(id){
+  const x = vendInbox.find(y=>y.id===id); if(!x) return;
+  try{ const r = await fetch(`${SUPABASE_URL}/storage/v1/object/sign/${PM_BUCKET}/${encodeURI(x.file_path)}`, { method:'POST', headers:{ Authorization:`Bearer ${sbToken()}`, apikey:SUPABASE_KEY, 'Content-Type':'application/json' }, body: JSON.stringify({ expiresIn: 600 }) });
+       const j = await r.json(); if(!j.signedURL) throw new Error(j.message||'no link'); window.open(`${SUPABASE_URL}/storage/v1${j.signedURL}`, '_blank'); }
+  catch(e){ alert('Could not open it: '+e.message); }
+}
+async function vendInboxFile(id){
+  const x = vendInbox.find(y=>y.id===id); if(!x) return;
+  if(!x.vendor_id){ alert('Pick which vendor this is from first.'); return; }
+  if(!['w9','coi','bwc'].includes(x.kind)){ alert('Pick whether it’s a W-9, COI or BWC certificate. If it’s none of those, use ✕ Not needed.'); return; }
+  if(x.kind!=='w9' && !x.expires_on && !confirm('There’s no expiration date. File it anyway?')) return;
+  if(x.kind==='coi' && x.doc && x.doc.additional_insured_field_source===false && !confirm('This COI doesn’t name Field Source as additional insured. File it anyway? (You may want to ask the vendor for an updated certificate.)')) return;
+  try{
+    const me = (currentUser&&currentUser.email)||'';
+    const r = await sbFetch('POST','/rest/v1/vendor_docs', { vendor_id:x.vendor_id, kind:x.kind, file_name:x.file_name, file_path:x.file_path, effective_date:x.effective_date||null, expires_on:x.expires_on||null, details:x.doc||null, uploaded_by:`emailed by ${x.from_email||'vendor'}, filed by ${me}` });
+    if(r && r[0]) vendorDocs.unshift(r[0]);
+    await sbFetch('PATCH', `/rest/v1/vendor_doc_inbox?id=eq.${id}`, { status:'filed', filed_doc_id: r&&r[0]?r[0].id:null, handled_by:me, handled_at:new Date().toISOString() });
+    vendInbox = vendInbox.filter(y=>y.id!==id);
+    const v = vendors.find(y=>y.id===x.vendor_id);
+    if(x.kind==='w9' && v && v.is_1099==null && x.doc && x.doc.w9_entity_type){ const t = String(x.doc.w9_entity_type).toLowerCase(); await vendSave(v.id, { is_1099: !/corporation|corp\b|c corp|s corp/.test(t) }, false); }
+    if(typeof pmToast==='function') pmToast(`✓ Filed on ${v?v.name:'the vendor'}`);
+    if(view==='vendors') renderVendors(); updateApprovalBell();
+  }catch(e){ alert('Could not file it: '+e.message); }
+}
+async function vendInboxDismiss(id){
+  if(!confirm('Not a document we need? It’s removed from this list (the email is still in billing@).')) return;
+  try{ await sbFetch('PATCH', `/rest/v1/vendor_doc_inbox?id=eq.${id}`, { status:'dismissed', handled_by:(currentUser&&currentUser.email)||'', handled_at:new Date().toISOString() });
+       vendInbox = vendInbox.filter(y=>y.id!==id); if(view==='vendors') renderVendors(); updateApprovalBell(); }
+  catch(e){ alert('Could not update: '+e.message); }
 }
 const todayIso = ()=>new Date().toLocaleDateString('en-CA');
 function vendDocState(v, kind){
@@ -9755,6 +9816,7 @@ function renderVendors(){
         <button class="site-chip" style="padding:5px 10px;font-size:12px" onclick="vendNewPrompt()">+ Add vendor</button></div>
     </div>
     ${window._vendErr?`<div style="padding:10px 14px;background:#fee2e2;border-radius:8px;font-size:13px;color:#991b1b;margin-bottom:12px">Couldn't load vendors: ${esc(window._vendErr).slice(0,200)}${/vendors|vendor_docs/.test(window._vendErr)?' (run vendors-setup.sql first)':''}</div>`:''}
+    ${vendInboxHtml()}
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-bottom:14px">
       ${card('attention','Needs attention','#dc2626','review, missing or expiring')}
       ${card('review','New: needs review','#2563eb','confirm what they need')}
@@ -10066,7 +10128,8 @@ async function vendReqSend(){
   if(btn.dataset.armed!=='1'){ btn.dataset.armed='1'; btn.textContent = `Yes, email it from ${s.st.gmail_from} to ${s.to.trim()}`; btn.style.background='#b45309'; return; }
   btn.disabled = true; btn.textContent = 'Sending…';
   try{
-    const r = await invAction({ action:'send_plain_gmail', to:s.to, cc:s.cc, subject:s.subject, body:s.body, vendor_id:v.id, log_as:'vendor_docs_requested' });
+    const ref = `Ref V-${String(v.id).slice(0,6).toUpperCase()}`, subject = /Ref\s*V-[0-9a-f]{6}/i.test(s.subject) ? s.subject : `${s.subject} (${ref})`;
+    const r = await invAction({ action:'send_plain_gmail', to:s.to, cc:s.cc, subject, body:s.body, vendor_id:v.id, log_as:'vendor_docs_requested', reply_to:VEND_DOCS_REPLY_TO });
     const upd = { last_requested_at: new Date().toISOString() };
     if(!v.reviewed_at && canVendAdmin()){ upd.reviewed_by = (currentUser&&currentUser.email)||''; upd.reviewed_at = new Date().toISOString(); }
     if(!v.contact_email && !v.billing_email) upd.contact_email = s.to.split(/[,;]/)[0].trim();
@@ -14548,6 +14611,8 @@ function openApprovalPanel(isRefresh){
   const toFmt = d=>new Date(d+'T12:00:00').toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric'});
   const toEsc = v=>String(v??'').replace(/&/g,'&amp;').replace(/</g,'&lt;');
   const vdList = (typeof bellVendorItems==='function') ? bellVendorItems() : [];
+  const inbN = (typeof canBillInvoices==='function' && canBillInvoices() && typeof vendInbox!=='undefined') ? vendInbox.length : 0;
+  const inbHtml = inbN ? `<div onclick="document.getElementById('approval-panel')?.remove();setView('vendors')" style="cursor:pointer;background:#eff6ff;border:1px solid #93c5fd;border-radius:var(--radius);padding:10px 14px;margin-bottom:10px;font-size:13px">📥 <b>${inbN} vendor document${inbN===1?'':'s'}</b> came in by email. Check and file ${inbN===1?'it':'them'} in Vendors.</div>` : '';
   const vdHtml = vdList.length ? `<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:var(--text-3);margin:4px 0 8px">Vendor documents</div>` + vdList.slice(0,8).map(x=>`<div onclick="document.getElementById('approval-panel')?.remove();setView('vendors');setTimeout(()=>openVendor('${x.v.id}'),300)" style="cursor:pointer;background:var(--bg);border:1px solid var(--border);border-left:4px solid ${x.st==='review'?'#2563eb':'#f59e0b'};border-radius:var(--radius);padding:8px 12px;margin-bottom:6px;font-size:13px"><b>${escEst(x.v.name)}</b> <span style="color:var(--text-3)">· ${x.st==='review'?'new vendor: confirm what they need':x.st==='expiring'?'a document expires within 30 days':`needs ${escEst(vendIssues(x.v.name))}${x.v.last_requested_at?' (requested over a week ago)':': request it'}`}</span></div>`).join('') + (vdList.length>8?`<div style="font-size:12px;color:var(--text-3);margin-bottom:8px">and ${vdList.length-8} more in Business Ops → Vendors</div>`:'') : '';
   const rbList = bellBillRequests();
   const rbHtml = rbList.length ? `<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:var(--text-3);margin:4px 0 8px">Ready to bill</div>` + billReqCardsHtml(rbList, true) : '';
@@ -14564,7 +14629,7 @@ function openApprovalPanel(isRefresh){
     </div>`).join('') + (pending.length?`<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:var(--text-3);margin:14px 0 8px">Vendor invoices</div>`:'') : '';
   const rcN = (typeof bellReceiptCount==='function') ? bellReceiptCount() : 0;
   const rcHtml = rcN ? `<div onclick="document.getElementById('approval-panel')?.remove();document.querySelectorAll('#approval-backdrop').forEach(b=>b.remove());rcptFilter='submitted';setView('receipts')" style="cursor:pointer;background:var(--bg);border:1px solid var(--border);border-left:4px solid #0ea5e9;border-radius:var(--radius);padding:10px 12px;margin-bottom:10px;font-size:13px">🧾 <b>${rcN} card receipt${rcN===1?'':'s'}</b> waiting for review <span style="color:var(--text-3)">· Card Receipts</span></div>` : '';
-  const toHtml = rcHtml + vdHtml + rbHtml + ((rcHtml||vdHtml||rbHtml) && (toHtml0 || pending.length) ? '<div style="height:6px"></div>' : '') + (toHtml0 || ((rbHtml||vdHtml) && pending.length ? `<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:var(--text-3);margin:14px 0 8px">Vendor invoices</div>` : ''));
+  const toHtml = rcHtml + inbHtml + vdHtml + rbHtml + ((rcHtml||inbHtml||vdHtml||rbHtml) && (toHtml0 || pending.length) ? '<div style="height:6px"></div>' : '') + (toHtml0 || ((rbHtml||vdHtml) && pending.length ? `<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:var(--text-3);margin:14px 0 8px">Vendor invoices</div>` : ''));
 
   const panel = document.createElement('div');
   panel.id = 'approval-panel';
@@ -14683,7 +14748,7 @@ function bellInvoices(){
 function bellTimeOff(){ return (typeof timeOffEntries!=='undefined' ? timeOffEntries : []).filter(e=>e.status==='Pending' && typeof timeOffForMe==='function' && timeOffForMe(e)); }
 function updateApprovalBell(pulse){
   if(!approvalRulesLoaded && currentUser){ approvalRulesLoaded = true; loadApprovalRules().then(()=>updateApprovalBell()); }
-  const vd = (typeof bellVendorItems==='function') ? bellVendorItems().length : 0;
+  const vd = ((typeof bellVendorItems==='function') ? bellVendorItems().length : 0) + ((typeof canBillInvoices==='function' && canBillInvoices() && typeof vendInbox!=='undefined') ? vendInbox.length : 0);
   const rc = (typeof bellReceiptCount==='function') ? bellReceiptCount() : 0;
   const inv = bellInvoices().length, to = bellTimeOff().length, rb = bellBillRequests().length, total = inv + to + rb + vd + rc;
   const bell = document.getElementById('approval-bell');

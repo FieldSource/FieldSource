@@ -54,6 +54,10 @@ async function gmailToken() {
       body: new URLSearchParams({ client_id: process.env.GOOGLE_CLIENT_ID, client_secret: process.env.GOOGLE_CLIENT_SECRET, refresh_token: rows[0].refresh_token, grant_type: 'refresh_token' }).toString() });
     const t = await r.json().catch(() => ({}));
     if (t.access_token) return { token: t.access_token, from: rows[0].google_email };
+    // mark it so the tracker shows that person a red Reconnect Gmail button
+    if (t.error) await fetch(`${SUPABASE_URL}/rest/v1/gmail_tokens?user_email=eq.${encodeURIComponent(email)}`, { method: 'PATCH',
+      headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}`, 'Content-Type': 'application/json', Prefer: 'return=minimal' },
+      body: JSON.stringify({ broken_at: new Date().toISOString(), broken_reason: String(t.error_description || t.error) }) }).catch(() => {});
   }
   return null;
 }

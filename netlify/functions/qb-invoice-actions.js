@@ -56,13 +56,26 @@ async function qbAuth() {
   };
   return { call, realm };
 }
+// Google's answer when a saved Gmail permission stops working, in plain words
+function gmailWhy(t) {
+  const d = String((t && (t.error_description || t.error)) || '');
+  if (/expired or revoked/i.test(d)) return 'Google says the permission expired or was revoked';
+  if (/invalid_grant/i.test(d)) return 'Google no longer accepts the saved permission';
+  return d ? `Google said: ${d}` : 'Google did not answer';
+}
 async function gmailAccess(userEmail) {
-  const rows = await sb('GET', `gmail_tokens?user_email=eq.${encodeURIComponent(userEmail.toLowerCase())}&select=refresh_token,google_email`);
+  const key = encodeURIComponent(userEmail.toLowerCase());
+  const rows = await sb('GET', `gmail_tokens?user_email=eq.${key}&select=refresh_token,google_email`);
   if (!rows || !rows.length) return null;
   const r = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ client_id: process.env.GOOGLE_CLIENT_ID, client_secret: process.env.GOOGLE_CLIENT_SECRET, refresh_token: rows[0].refresh_token, grant_type: 'refresh_token' }).toString() });
   const t = await r.json().catch(() => ({}));
-  if (!t.access_token) throw new Error('Gmail permission expired or was removed. Click Connect Gmail again.');
+  if (!t.access_token) {
+    // Only a definite "no" from Google marks the connection broken; a network blip doesn't
+    if (t.error) await sb('PATCH', `gmail_tokens?user_email=eq.${key}`, { broken_at: new Date().toISOString(), broken_reason: gmailWhy(t) }, 'return=minimal').catch(() => {});
+    throw new Error(`Your Gmail connection stopped working (${gmailWhy(t)}). Click ✉ Reconnect Gmail at the top of the tracker, then try again.`);
+  }
+  await sb('PATCH', `gmail_tokens?user_email=eq.${key}`, { last_ok_at: new Date().toISOString(), broken_at: null, broken_reason: null }, 'return=minimal').catch(() => {});
   return { token: t.access_token, from: rows[0].google_email };
 }
 function mimeMessage({ from, to, cc, subject, body, filename, pdf, extras }) {
@@ -135,9 +148,17 @@ exports.handler = async function (event) {
       return json(200, { ok: true, sent_to: toList.join(', '), from: g.from });
     } catch (e) { return json(500, { error: e.message }); }
   }
+  // Is this person's Gmail connection working right now? Used by the header button in the tracker.
+  if (b.action === 'gmail_check') {
+    if (!QUOTE_SENDERS.includes(String(user.email).toLowerCase())) return json(200, { sends: false });
+    try { const g = await gmailAccess(user.email); return json(200, { sends: true, connected: !!g, ok: !!g, from: g ? g.from : '' }); }
+    catch (e) { return json(200, { sends: true, connected: true, ok: false, reason: e.message }); }
+  }
   if (b.action === 'gmail_status') {
-    const g = await sb('GET', `gmail_tokens?user_email=eq.${encodeURIComponent(user.email.toLowerCase())}&select=google_email`).catch(() => []);
-    return json(200, { gmail_ready: !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET), gmail_from: g && g[0] ? g[0].google_email : '' });
+    const g = await sb('GET', `gmail_tokens?user_email=eq.${encodeURIComponent(user.email.toLowerCase())}&select=google_email,broken_at,broken_reason`).catch(() => []);
+    // a connection Google has stopped accepting counts as not connected, so the send screen shows Connect Gmail right away
+    const ok = g && g[0] && !g[0].broken_at;
+    return json(200, { gmail_ready: !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET), gmail_from: ok ? g[0].google_email : '', gmail_broken: g && g[0] && g[0].broken_at ? (g[0].broken_reason || 'expired') : '' });
   }
   if (b.action === 'send_quote_gmail') {
     try {

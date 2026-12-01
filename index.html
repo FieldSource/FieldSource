@@ -7846,7 +7846,7 @@ function renderEstimates(){
         <div style="font-size:12px;color:var(--text-2)">${e.type}</div>
         <div style="font-size:12px;color:var(--text)">
           <div style="font-weight:600">${e.amount!=null?fmtEstMoney(e.amount):'<span style="color:var(--text-3);font-weight:400">—</span>'}</div>
-          ${(()=>{ if(!qbInvLoaded || !e.qbNumber) return e.unbilledBalance!=null&&e.qbStatus==='Accepted'?`<div style="font-size:10px;color:var(--text-3)">${fmtEstMoney(e.unbilledBalance)} unbilled</div>`:'';
+          ${(()=>{ if(!qbInvLoaded || !e.qbNumber) return e.unbilledBalance!=null&&e.qbStatus==='Accepted'&&!estIsDead(e)?`<div style="font-size:10px;color:var(--text-3)">${fmtEstMoney(e.unbilledBalance)} unbilled</div>`:'';
              const b = estimateBilling(e); if(!b.inv.length) return '';
              return `<div style="font-size:10px;color:${b.billed>b.contract+0.5&&b.contract?'#dc2626':'var(--text-3)'}">${b.contract?Math.round(b.pct)+'% billed':fmtEstMoney(b.billed)+' billed'}${b.open>0.005?` · <span style="color:#1d4ed8">${fmtEstMoney(b.open)} owed</span>`:''}</div>`; })()}
         </div>
@@ -7876,8 +7876,10 @@ function sortEstimatesBy(key){
 function estQuickButtons(e, small){
   if(typeof canEstAdmin!=='function' || !canEstAdmin()) return '';
   const b = (label, color, fn, title)=>`<button onclick="event.stopPropagation();${fn}" title="${title}" style="font-size:${small?11:12}px;padding:${small?'2px 9px':'4px 12px'};border-radius:99px;border:1px solid ${color};background:#fff;color:${color};cursor:pointer;font-family:inherit;font-weight:600">${label}</button>`;
-  if(e.status==='Approved' || e.status==='Declined')
+  if(e.status==='Declined')
     return small ? '' : `<span style="display:flex;gap:6px">${b('↺ Reopen','#64748b',`estQuickStatus('${e.id}','Estimate Sent')`,'Set back to Estimate sent')}</span>`;
+  if(e.status==='Approved')
+    return small ? '' : `<span style="display:flex;gap:6px">${b('↺ Reopen','#64748b',`estQuickStatus('${e.id}','Estimate Sent')`,'Set back to Estimate sent')}${b('✕ Customer backed out','#b91c1c',`estQuickStatus('${e.id}','Declined')`,'They accepted, then said no: mark Declined here and Rejected in QuickBooks so it stops showing as work to bill')}</span>`;
   return `<div style="display:flex;gap:6px;margin-top:${small?6:0}px">${b('✓ Accept','#16a34a',`estQuickStatus('${e.id}','Approved')`,'Customer accepted: mark Approved here and Accepted in QuickBooks')}${b('✕ Decline','#b91c1c',`estQuickStatus('${e.id}','Declined')`,'Customer declined or the job is on hold: mark Declined here and Rejected in QuickBooks')}</div>`;
 }
 async function estQuickStatus(id, status){
@@ -7895,7 +7897,8 @@ async function estQuickStatus(id, status){
     let qbMsg = '';
     if(e.qbId){
       const want = status==='Approved' ? 'Accepted' : status==='Declined' ? 'Rejected' : 'Pending';
-      try{ const r = await invAction({ action:'estimate_status', qb_estimate_id:e.qbId, status:want }); e.qbStatus = r.qb_status || want; qbMsg = r.note ? ' '+r.note : ''; }
+      try{ const r = await invAction({ action:'estimate_status', qb_estimate_id:e.qbId, status:want }); e.qbStatus = r.qb_status || want; qbMsg = r.note ? ' '+r.note : '';
+        sbFetch('PATCH', `/rest/v1/estimates?id=eq.${id}`, { qb_status: e.qbStatus }).catch(()=>{}); }
       catch(x){ qbMsg = ` (QuickBooks wasn't updated: ${x.message})`; }
     }
     if(view==='estimates') renderEstimates();
@@ -8203,16 +8206,17 @@ async function renderEstimateBilling(e){
   slot.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin:18px 0 6px">
       <div style="font-size:13px;font-weight:700;color:var(--text)">Billing</div>
-      <span style="display:flex;gap:6px"><button onclick="openReadyToBill('${e.id}')" class="site-chip" style="padding:4px 10px;font-size:12px" title="Tell Ali this is ready to bill, with notes">💲 Ready to bill</button>${canBillInvoices()?`<button onclick="openInvoiceBuilder('${arEsc(e.qbNumber)}')" class="site-chip active" style="padding:4px 10px;font-size:12px">🧾 Create invoice</button>`:''}
+      <span style="display:flex;gap:6px">${estIsDead(e)?'':`<button onclick="openReadyToBill('${e.id}')" class="site-chip" style="padding:4px 10px;font-size:12px" title="Tell Ali this is ready to bill, with notes">💲 Ready to bill</button>`}${canBillInvoices()&&!estIsDead(e)?`<button onclick="openInvoiceBuilder('${arEsc(e.qbNumber)}')" class="site-chip active" style="padding:4px 10px;font-size:12px">🧾 Create invoice</button>`:''}
       <button onclick="openLinkInvoices('${arEsc(e.qbNumber)}','${arEsc(e.client||'').replace(/'/g,"\\'")}')" class="site-chip" style="padding:4px 10px;font-size:12px">+ Link an invoice</button></span>
     </div>
+    ${estIsDead(e)?`<div style="background:#f3f4f6;border:1px solid #d1d5db;border-radius:var(--radius-sm);padding:9px 12px;font-size:13px;color:var(--text-2);margin-bottom:8px">✕ <b>Declined.</b> This job is not billable and doesn't show in Accounts Receivable or Ready to bill.${b.billed>0.005?` <b style="color:#b91c1c">It still has ${arMoney(b.billed)} invoiced:</b> use <b>Void / delete</b> on each invoice below so the client doesn't owe it.`:''} If the customer changes their mind, click <b>↺ Reopen</b> at the top.</div>`:''}
     <div id="est-rtb-slot">${(()=>{ setTimeout(()=>estRtbRender(e),0); return ''; })()}</div>
     ${b.contract?`<div style="height:8px;background:var(--border);border-radius:4px;overflow:hidden;margin-bottom:8px"><div style="height:100%;width:${Math.min(100,b.pct)}%;background:${over?'#dc2626':'var(--green)'}"></div></div>`:''}
     <div style="display:flex;gap:8px;flex-wrap:wrap">
       ${card('Billed', arMoney(b.billed), b.contract?`${Math.round(b.pct)}% of ${arMoney0(b.contract)}`:'', over?'#dc2626':null)}
       ${card('Collected', arMoney(b.collected))}
       ${card('Still owed', arMoney(b.open), b.unsynced?`+ ${arMoney0(b.unsynced)} not synced from QuickBooks yet`:'', b.open>0.005?'#1d4ed8':null)}
-      ${b.contract?card('Left to bill', arMoney(b.remaining), over?'Billed more than the estimate':'', b.remaining<-0.5?'#dc2626':null):''}
+      ${b.contract&&!estIsDead(e)?card('Left to bill', arMoney(b.remaining), over?'Billed more than the estimate':'', b.remaining<-0.5?'#dc2626':null):''}
     </div>
     ${b.inv.length?`<div style="overflow-x:auto;border:1px solid var(--border);border-radius:var(--radius-sm);margin-top:10px"><table style="width:100%;border-collapse:collapse">
       <thead><tr><th style="${th}">Invoice</th><th style="${th}">Date</th><th style="${th}">Due</th><th style="${th};text-align:right">Amount</th><th style="${th};text-align:right">Balance</th><th style="${th}">Status</th><th style="${th}"></th></tr></thead>
@@ -8303,7 +8307,7 @@ async function unlinkInvoice(invId, estNum){
 let arHideFullyBilled = true, arContractSort = 'left', arEstTried = false;
 let arContractClient = '';
 function arContractsHtml(){
-  const accepted = (typeof estimates!=='undefined'?estimates:[]).filter(e=>e.qbNumber && (e.qbStatus==='Accepted' || e.qbStatus==='Closed' || e.status==='Approved' || e.status==='Scheduled' || e.status==='In Progress'));
+  const accepted = (typeof estimates!=='undefined'?estimates:[]).filter(e=>e.qbNumber && !estIsDead(e) && (e.qbStatus==='Accepted' || e.qbStatus==='Closed' || e.status==='Approved' || e.status==='Scheduled' || e.status==='In Progress'));
   const clientOf = e=>e.apProject || e.client || '';
   const clientList = [...new Set(accepted.map(clientOf).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
   const rows = accepted.filter(arContractPass).map(e=>({ e, b: estimateBilling(e) })).filter(x=>!arHideFullyBilled || x.b.remaining > 0.5 || x.b.open > 0.005 || !x.b.inv.length);
@@ -8460,7 +8464,7 @@ function renderReceivablesInner(){
   const openF = arBucket>=0 ? openC.filter(buckets[arBucket][1]) : openC;  // plus the clicked aging card
   let list = openF.filter(i=>(!arCustomer || i.customer_name===arCustomer) && (!arOverdueOnly || invDaysPast(i)>0) && (!arNotSentOnly || i.email_status!=='EmailSent') && (!arUnlinkedOnly || !estFor(i).length));
   list.sort(arSort==='amount' ? (a,b)=>Number(b.balance)-Number(a.balance) : arSort==='customer' ? (a,b)=>(a.customer_name||'').localeCompare(b.customer_name||'')||invDaysPast(b)-invDaysPast(a) : (a,b)=>invDaysPast(b)-invDaysPast(a)||(a.due_date||'').localeCompare(b.due_date||''));
-  const allClients = [...new Set([...open.map(i=>arClientKey(i.customer_name)), ...(typeof estimates!=='undefined'?estimates:[]).filter(e=>e.qbNumber && (e.qbStatus==='Accepted'||e.qbStatus==='Closed')).map(e=>arClientKey(e.apProject||e.client))].filter(Boolean))].sort((a,b)=>a.localeCompare(b));
+  const allClients = [...new Set([...open.map(i=>arClientKey(i.customer_name)), ...(typeof estimates!=='undefined'?estimates:[]).filter(e=>e.qbNumber && !estIsDead(e) && (e.qbStatus==='Accepted'||e.qbStatus==='Closed')).map(e=>arClientKey(e.apProject||e.client))].filter(Boolean))].sort((a,b)=>a.localeCompare(b));
   const allPms = [...new Set((typeof estimates!=='undefined'?estimates:[]).map(e=>e.pmName||'').filter(Boolean))].sort();
   const byCust = [...new Set(openF.map(i=>i.customer_name).filter(Boolean))].map(c=>{ const l = openF.filter(i=>i.customer_name===c); return { c, owed:sum(l), n:l.length, overdue:sum(l.filter(i=>invDaysPast(i)>0)), oldest:Math.max(...l.map(invDaysPast)) }; }).sort((a,b)=>b.owed-a.owed);
   const th = 'font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:var(--text-2);padding:8px 10px;text-align:left;background:var(--accent)!important';
@@ -9090,7 +9094,7 @@ async function runRecurringBillRequests(){
   if(typeof canBillInvoices!=='function' || !canBillInvoices()) return;
   const today = new Date().toLocaleDateString('en-CA'), since = new Date(Date.now()-45*864e5).toLocaleDateString('en-CA');
   const rows = [];
-  (estimates||[]).filter(e=>e.recurring && e.qbNumber && ['Accepted','Closed'].includes(e.qbStatus) || (e.recurring && e.status==='Approved')).forEach(e=>{
+  (estimates||[]).filter(e=>!estIsDead(e) && (e.recurring && e.qbNumber && ['Accepted','Closed'].includes(e.qbStatus) || (e.recurring && e.status==='Approved'))).forEach(e=>{
     billSchedule(e).filter(s=>s.date<=today && s.date>=since).forEach(s=>{
       if((billRequests||[]).some(r=>String(r.estimate_number)===String(e.qbNumber) && r.sched_key===s.date)) return;
       rows.push({ estimate_id:String(e.id), estimate_number:String(e.qbNumber||''), client:e.client||'', project:e.projectName||'', scope:'part', amount:s.amount,
@@ -13451,7 +13455,9 @@ async function deleteApprovalRule(id){
 // =================== END INVOICE APPROVAL RULES ===================
 // ===================== PROJECT MANAGER ON ACCEPTED ESTIMATES =====================
 // Each accepted estimate gets a PM. The PM becomes the vendor-invoice approver for the job's Accounts Payable project.
-function estIsAccepted(e){ return !!(e && e.qbNumber && (e.qbStatus==='Accepted' || e.qbStatus==='Closed' || ['Approved','Scheduled','In Progress'].includes(e.status))); }
+// Declined in the tracker or Rejected in QuickBooks: never a contract to bill, even if an old sync says Accepted
+function estIsDead(e){ return !!e && (e.status==='Declined' || e.qbStatus==='Rejected'); }
+function estIsAccepted(e){ return !!(e && !estIsDead(e) && e.qbNumber && (e.qbStatus==='Accepted' || e.qbStatus==='Closed' || ['Approved','Scheduled','In Progress'].includes(e.status))); }
 function guessApProject(e){
   const hay = `${e.client||''} ${e.projectName||''}`.toLowerCase();
   const opts = approvalProjects().filter(p=>p && hay.includes(p.toLowerCase()));
@@ -17542,7 +17548,7 @@ function crmShow(sub, orgId){
 function crmRender(){
   const el = document.getElementById('main-content'); if(!el || view!=='crm') return;
   const body = ({ board:crmBoardHtml, orgs:crmOrgsHtml, org:crmOrgHtml, follow:crmFollowHtml, cal:crmCalHtml, commit:crmCommitHtml })[crm.sub] || crmBoardHtml;
-  el.innerHTML = `<div style="max-width:1300px;margin:0 auto;padding:14px 12px 80px">${body()}</div>`;
+  el.innerHTML = `<div style="max-width:${['board','cal','commit'].includes(crm.sub)?1800:1300}px;margin:0 auto;padding:14px 12px 80px">${body()}</div>`;
   if(crm.sub==='org') crmLoadQb(crm.orgId);
 }
 const crmCard = (inner,extra='')=>`<div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px;margin-bottom:14px;${extra}">${inner}</div>`;
@@ -17559,7 +17565,7 @@ function crmBoardHtml(){
   const stat = (label,val,sub,color)=>`<div style="flex:1;min-width:150px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:12px"><div style="font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--text-3);font-weight:700">${label}</div><div style="font-size:22px;font-weight:700;color:${color||'var(--text)'};font-family:'DM Mono',monospace">${val}</div><div style="font-size:12px;color:var(--text-3)">${sub}</div></div>`;
   const col = s=>{ const l = crm.opps.filter(o=>o.status===s).sort((a,b)=>(a.next_followup||'9').localeCompare(b.next_followup||'9'));
     const shown = s==='Won'||s==='Lost' ? l.filter(o=>String(o.won_at||o.updated_at||'').startsWith(yr)) : l;
-    return `<div style="min-width:230px;flex:1;background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);padding:8px">
+    return `<div style="min-width:0;background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);padding:8px">
       <div style="border-top:3px solid ${crmStageColor(s)};margin:-8px -8px 8px;border-radius:var(--radius) var(--radius) 0 0;padding:8px 10px 6px;background:var(--surface)">
         <div style="font-size:12px;font-weight:700">${s} <span style="color:var(--text-3);font-weight:500">· ${shown.length}</span></div>
         <div style="font-size:12px;color:var(--text-2);font-family:'DM Mono',monospace">${crmShort(sum(shown))}${CRM_OPEN.includes(s)?` <span style="color:var(--text-3)">· weighted ${crmShort(sum(shown,crmWeighted))}</span>`:''}</div>
@@ -17572,7 +17578,9 @@ function crmBoardHtml(){
       ${stat('Won '+yr,crmShort(sum(won)),`${won.length} won`,'#16a34a')}
       ${stat('Lost '+yr,String(lost.length),crmShort(sum(lost))+' in value','#b91c1c')}
     </div>
-    <div style="display:flex;gap:10px;overflow-x:auto;padding-bottom:8px;align-items:flex-start">${CRM_STAGES.map(s=>col(s[0])).join('')}</div>`;
+    <style>.crm-board{display:grid;grid-template-columns:repeat(7,minmax(150px,1fr));gap:8px;align-items:start}
+      @media (max-width:1000px){.crm-board{grid-template-columns:repeat(2,minmax(0,1fr))}} @media (max-width:560px){.crm-board{grid-template-columns:1fr}}</style>
+    <div class="crm-board">${CRM_STAGES.map(s=>col(s[0])).join('')}</div>`;
 }
 function crmOppCard(o){
   const org = crmOrg(o.org_id)||{}, fu = o.next_followup, late = fu && fu < crmToday() && crmIsOpen(o);

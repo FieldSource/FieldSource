@@ -51,7 +51,7 @@ exports.handler = async function (event) {
     if (idEmail && idEmail.toLowerCase() !== st.email) return page('Wrong Google account', `You signed in to Google as ${idEmail}, but the tracker login is ${st.email}. Connect with ${st.email} so invoices come from the right address.`);
     const r = await fetch(`${SUPABASE_URL}/rest/v1/gmail_tokens?on_conflict=user_email`, { method: 'POST',
       headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}`, 'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates,return=minimal' },
-      body: JSON.stringify({ user_email: st.email, google_email: idEmail || st.email, refresh_token: tok.refresh_token, scopes: tok.scope || '', connected_at: new Date().toISOString() }) });
+      body: JSON.stringify({ user_email: st.email, google_email: idEmail || st.email, refresh_token: tok.refresh_token, scopes: tok.scope || '', connected_at: new Date().toISOString(), last_ok_at: new Date().toISOString(), broken_at: null, broken_reason: null }) });
     if (!r.ok) return page('Not saved', `Couldn't save the connection (${r.status}). Has the gmail_tokens table been created?`);
     return page('Google connected ✓', `Emails you send from the tracker will come from <b>${idEmail || st.email}</b>${/calendar/.test(tok.scope||'') ? ', and approved time off can be added to the shared calendar' : ''}.`, true);
   } catch (e) { return page('Something went wrong', e.message); }

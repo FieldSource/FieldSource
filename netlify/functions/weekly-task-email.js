@@ -7,6 +7,8 @@
 //   3. Design team work that's overdue or due this week: tasks, questions to chase and coordination items,
 //      to the person they belong to, plus "On projects you manage" for each project's Project manager
 //   4. Vendor documents needed, to Ali: new vendors to review, missing or expired W-9 / COI / BWC, and documents expiring within 30 days
+//   5. Pipeline, to the people who use it (CRM_USERS, same as index.html): follow-ups overdue and due this week, board meetings
+//      and other important dates in the next 14 days, organizations with open work that have gone quiet, and new renewals
 // People with nothing get no email. Sent from Jake's connected Gmail (Ryan's if Jake's isn't connected).
 // Also runs on demand from the tracker ("Email me my Monday email" in My work): sends only to the person who clicked.
 
@@ -34,6 +36,9 @@ const TIME_OFF_RULES = {
   'ryan@fieldsourceohio.com': () => true,
 };
 const VEND_KINDS = { w9: 'W-9', coi: 'COI', bwc: 'BWC' };
+const CRM_USERS = ['jake@fieldsourceohio.com'];   // same as CRM_USERS in index.html; add Joel to both when he starts
+const CRM_OPEN = ['Lead', 'Qualified', 'Site visit / scoping', 'Proposal sent', 'Board approval pending'];
+const CRM_QUIET_DAYS = 60;
 
 const json = (code, obj) => ({ statusCode: code, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(obj) });
 async function sb(path) {
@@ -63,7 +68,7 @@ function weekEnd(today) { const dow = new Date(today + 'T12:00:00Z').getUTCDay()
 const qOpen = q => !['Resolved', 'Answered', 'Dropped'].includes(q.status);
 
 async function loadData() {
-  const [projects, items, parents, questions, coord, invoices, rules, timeOff, vendors, vendorDocs] = await Promise.all([
+  const [projects, items, parents, questions, coord, invoices, rules, timeOff, vendors, vendorDocs, crmOrgs, crmOpps, crmInts, crmDates] = await Promise.all([
     sb('pm_projects?status=neq.Complete&select=id,name,status,manager'),
     sb('pm_items?status=neq.done&type=neq.phase&select=id,project_id,type,title,owner,assigned_to,start_date,due_date,party,party_name'),
     sb('pm_items?select=parent_id&parent_id=not.is.null'),
@@ -74,9 +79,14 @@ async function loadData() {
     sb('time_off?status=eq.Pending&select=id,person,start_date,end_date,note,requested_by'),
     sb('vendors?archived=not.is.true&select=id,name,reviewed_at,needs_w9,needs_coi,needs_bwc,last_requested_at,contact_email'),
     sb('vendor_docs?select=vendor_id,kind,expires_on,created_at'),
+    sb('crm_orgs?archived=not.is.true&select=id,name,next_followup,followup_note,created_at'),
+    sb('crm_opps?select=id,org_id,title,status,value,next_followup,followup_note,created_at,created_by,renewal_date'),
+    sb('crm_interactions?select=org_id,happened_on,kind'),
+    sb('crm_dates?select=org_id,opp_id,title,kind,on_date'),
   ]);
   const parentIds = new Set(parents.map(r => r.parent_id));   // only leaf tasks, like My work
-  return { projects, items: items.filter(i => !parentIds.has(i.id)), questions: questions.filter(qOpen), coord, invoices, rules, timeOff, vendors, vendorDocs };
+  return { projects, items: items.filter(i => !parentIds.has(i.id)), questions: questions.filter(qOpen), coord, invoices, rules, timeOff, vendors, vendorDocs,
+    crm: { orgs: crmOrgs, opps: crmOpps, ints: crmInts, dates: crmDates } };
 }
 
 // The approval rule that covers a project: the longest rule name contained in it (same as the tracker)
@@ -172,6 +182,26 @@ function buildFor(person, data, today) {
         <td style="${td};white-space:nowrap;${!v.last_requested_at && n.status !== 'review' ? 'color:#b91c1c;font-weight:600' : 'color:#6b7280'}">${n.status === 'review' ? 'review in tracker' : v.last_requested_at ? 'requested ' + fmt(v.last_requested_at) : 'not requested yet'}</td></tr>`).join('')));
       subject.push(`${vend.length} vendor${vend.length === 1 ? '' : 's'} need documents`);
     }
+  }
+
+  // 5. Pipeline
+  if (CRM_USERS.includes(me)) {
+    const c = data.crm, org = id => c.orgs.find(o => o.id === id), days = d => Math.round((new Date(today + 'T12:00:00') - new Date(String(d).slice(0, 10) + 'T12:00:00')) / 864e5);
+    const last = id => c.ints.filter(i => i.org_id === id).map(i => i.happened_on).sort().pop();
+    const fus = [...c.opps.filter(o => CRM_OPEN.includes(o.status) && o.next_followup && org(o.org_id)).map(o => ({ date: o.next_followup, org: org(o.org_id), opp: o, note: o.followup_note })),
+      ...c.orgs.filter(o => o.next_followup).map(o => ({ date: o.next_followup, org: o, note: o.followup_note }))].filter(f => f.date <= wkEnd).sort((a, b) => a.date.localeCompare(b.date));
+    const dates = c.dates.filter(d => d.on_date >= today && d.on_date <= addDays(today, 14) && org(d.org_id)).sort((a, b) => a.on_date.localeCompare(b.on_date));
+    const quiet = c.orgs.map(o => { const opn = c.opps.filter(x => x.org_id === o.id && CRM_OPEN.includes(x.status)); if (!opn.length) return null;
+      const l = last(o.id), d = l ? days(l) : Math.max(...opn.map(x => days(x.created_at))); return d >= CRM_QUIET_DAYS ? { o, l, d, opn } : null; }).filter(Boolean).sort((a, b) => b.d - a.d);
+    const renew = c.opps.filter(o => o.created_by === 'renewal' && o.status === 'Lead' && days(o.created_at) <= 7 && org(o.org_id));
+    if (fus.length) { parts.push(h3('🔔 Pipeline follow-ups', '#b45309', fus.length) + table(fus.map(f => `<tr><td style="${td};width:92px;white-space:nowrap;${f.date < today ? 'color:#b91c1c;font-weight:600' : ''}">${fmt(f.date)}</td>
+        <td style="${td}"><b>${esc(f.org.name)}</b>${f.opp ? ' › ' + esc(f.opp.title) : ''}<div style="${sub}">${esc(f.note || '')}${last(f.org.id) ? `${f.note ? ' · ' : ''}last talked ${fmt(last(f.org.id))}` : ''}</div></td></tr>`).join('')));
+      subject.push(`${fus.length} pipeline follow-up${fus.length === 1 ? '' : 's'}`); }
+    if (dates.length) parts.push(h3('📅 Board meetings and other dates, next 2 weeks', '#9333ea', dates.length) + table(dates.map(d => `<tr><td style="${td};width:92px;white-space:nowrap">${fmt(d.on_date)}</td>
+        <td style="${td}"><b>${esc(org(d.org_id).name)}</b> · ${esc(d.title)}<div style="${sub}">${esc(d.kind)}${d.opp_id && c.opps.find(o => o.id === d.opp_id) ? ' · ' + esc(c.opps.find(o => o.id === d.opp_id).title) : ''}</div></td></tr>`).join('')));
+    if (quiet.length) parts.push(h3(`🤫 Gone quiet (${CRM_QUIET_DAYS}+ days, with open work)`, '#b45309', quiet.length) + table(quiet.slice(0, 15).map(q => `<tr><td style="${td}"><b>${esc(q.o.name)}</b><div style="${sub}">${q.opn.length} open: ${esc(q.opn.map(x => x.title).join(', '))}</div></td>
+        <td style="${td};white-space:nowrap;color:#6b7280">${q.l ? 'last talked ' + fmt(q.l) : 'nothing logged'} · ${q.d} days</td></tr>`).join('')));
+    if (renew.length) parts.push(h3('🔁 New renewals added to the pipeline', '#0ea5e9', renew.length) + table(renew.map(o => `<tr><td style="${td}"><b>${esc(org(o.org_id).name)}</b> › ${esc(o.title)}</td><td style="${td};white-space:nowrap">${o.value ? money(o.value) : ''}${o.renewal_date ? ' · renews ' + fmt(o.renewal_date) : ''}</td></tr>`).join('')));
   }
 
   if (!parts.length) return null;

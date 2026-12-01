@@ -430,6 +430,7 @@ main{padding:12px 16px 100px}
     <button class="portal-tab" id="ptab-bizops" onclick="setPortal('bizops')" style="display:none">Business Ops</button>
     <button class="portal-tab" id="ptab-consulting" onclick="setPortal('consulting')" style="display:none">Design</button>
     <button class="portal-tab" id="ptab-fleet" onclick="setPortal('fleet')" style="display:none">Fleet</button>
+    <button class="portal-tab" id="ptab-pipeline" onclick="setPortal('pipeline')" style="display:none">Pipeline</button>
     <button class="portal-tab" id="ptab-mylist" onclick="setPortal('mylist')" style="display:none">✓ My List</button>
   </div>
 </div>
@@ -472,6 +473,16 @@ main{padding:12px 16px 100px}
     <button class="vtab" id="pipeline-tab" onclick="view='pipeline';document.querySelectorAll('.vtab').forEach(t=>t.classList.remove('active'));this.classList.add('active');document.getElementById('main-content').innerHTML='';renderPipeline();syncBizGroup()" style="display:none">Pipeline <span id="pl-badge" class="vtab-badge" style="display:none"></span></button>
     <button class="vtab" id="po-tab" onclick="view='po';document.querySelectorAll('.vtab').forEach(t=>t.classList.remove('active'));this.classList.add('active');document.getElementById('main-content').innerHTML='';renderPO();syncBizGroup()" style="display:none">PO Tracker</button>
     <button class="vtab" id="clients-tab" onclick="view='clients';document.querySelectorAll('.vtab').forEach(t=>t.classList.remove('active'));this.classList.add('active');document.getElementById('main-content').innerHTML='';renderClients();syncBizGroup()" style="display:none">Clients</button>
+  </div>
+</div>
+
+<div class="view-bar" id="pipeline-bar" style="display:none">
+  <div class="view-bar-row">
+    <button class="vtab" data-crm="board" onclick="crmShow('board')">Board</button>
+    <button class="vtab" data-crm="orgs" onclick="crmShow('orgs')">Organizations</button>
+    <button class="vtab" data-crm="follow" onclick="crmShow('follow')">Follow-ups</button>
+    <button class="vtab" data-crm="cal" onclick="crmShow('cal')">Calendar</button>
+    <button class="vtab" data-crm="commit" onclick="crmShow('commit')">By month</button>
   </div>
 </div>
 
@@ -3451,6 +3462,7 @@ function setPortal(portal){
   document.getElementById('bizops-bar').style.display = portal==='bizops' ? '' : 'none';
   document.getElementById('consulting-bar').style.display = portal==='consulting' ? '' : 'none';
   document.getElementById('fleet-bar').style.display = portal==='fleet' ? '' : 'none';
+  document.getElementById('pipeline-bar').style.display = portal==='pipeline' ? '' : 'none';
   // Hide/show nav elements
   const navRow = document.querySelector('.nav-row');
   const legendBar = document.getElementById('legend-bar');
@@ -3470,6 +3482,10 @@ function setPortal(portal){
   }
   else if(portal==='consulting'){
     loadConsulting().then(()=>pmShow(pmMe() ? 'mywork' : 'overview'));
+  }
+  else if(portal==='pipeline'){
+    if(!canPipeline()){ setPortal('tracker'); return; }
+    crm.loaded = false; crmShow(crm.sub==='org' ? 'org' : (crm.sub||'board'));
   }
   else if(portal==='mylist'){
     if(!canMyList()){ setPortal('tracker'); return; }
@@ -11950,6 +11966,7 @@ function render(){
   else if(view==='inv-approval') renderInvApproval();
   else if(view==='materials') renderMaterials();
   else if(view==='consulting-detail') renderConsultingDetail();
+  else if(view==='crm'){ const ae = document.activeElement; if(!document.getElementById('crm-overlay') && !(ae && /^crm-/.test(ae.id||''))) crmRender(); }
   else renderList();
 }
 
@@ -16961,6 +16978,8 @@ function showApp(){
   if(fleetPortalTab) fleetPortalTab.style.display = FLEET_EMAILS.includes(userEmail) ? '' : 'none';
   const myListTab = document.getElementById('ptab-mylist');
   if(myListTab) myListTab.style.display = canMyList() ? '' : 'none';
+  const pipelineTab = document.getElementById('ptab-pipeline');
+  if(pipelineTab) pipelineTab.style.display = canPipeline() ? '' : 'none';
 
 
   const ESTIMATES_EMAILS = ['jake@fieldsourceohio.com','ryan@fieldsourceohio.com','matt@fieldsourceohio.com','haller@fieldsourceohio.com','gibson@fieldsourceohio.com'];
@@ -17447,6 +17466,520 @@ async function fsInstall(){
     <button class="btn-save" style="width:100%" onclick="document.getElementById('install-help').remove()">Got it</button></div>`;
   document.body.appendChild(o);
 }
+</script>
+<script>
+// ===================== PIPELINE (CRM) =====================
+// Organizations (districts, park districts, contractors...), their contacts, every call / visit / email,
+// opportunities (projects) with status, value and probability, follow-ups, board meetings and other dates,
+// proposals and contracts. Just Jake for now: the tab, and the database itself (crm_allowed() in Supabase).
+const CRM_USERS = ['jake@fieldsourceohio.com'];
+const CRM_STAGES = [['Lead',10],['Qualified',25],['Site visit / scoping',40],['Proposal sent',60],['Board approval pending',80],['Won',100],['Lost',0]];
+const CRM_OPEN = ['Lead','Qualified','Site visit / scoping','Proposal sent','Board approval pending'];
+const CRM_TYPES = ['School district','School','Park district','Municipality','College','Youth / boosters','Contractor / partner','Other'];
+const CRM_ROLES = ['Superintendent','Athletic director','Facilities / operations','Treasurer / business manager','Board member','Principal','Coach','Parks director','Owner / executive','Project manager','Other'];
+const CRM_KINDS = { Call:'📞', Visit:'🚗', Email:'✉️', Meeting:'👥', Note:'📝' };
+const CRM_SOURCES = ['Existing client','Referral','Trade show / conference','Cold outreach','Inbound (they called us)','Partner / contractor','Bid board','Old pipeline','Other'];
+const CRM_DATE_KINDS = ['Board meeting','Budget deadline','Bid due','Pre-bid meeting','Site visit','Other'];
+const CRM_QUIET_DAYS = 60;     // an organization with open work and no logged interaction in this many days is "gone quiet"
+const CRM_RENEW_AHEAD = 60;    // a yearly renewal becomes a new Lead this many days before its renewal date
+const canPipeline = ()=>CRM_USERS.includes(((currentUser&&currentUser.email)||'').toLowerCase());
+let crm = { loaded:false, orgs:[], contacts:[], opps:[], ints:[], dates:[], files:[], sub:'board', orgId:null, q:'', type:'', calMonth:null, qb:{} };
+
+const crmEsc = v=>String(v??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+const crmToday = ()=>new Date().toLocaleDateString('en-CA');
+const crmAdd = (iso,n)=>{ const d=new Date(iso+'T12:00:00'); d.setDate(d.getDate()+n); return d.toLocaleDateString('en-CA'); };
+const crmWeekEnd = ()=>{ const t=crmToday(), dow=new Date(t+'T12:00:00').getDay(); return crmAdd(t, dow===0?0:7-dow); };
+const crmFmt = (d,yr)=>d?new Date(String(d).slice(0,10)+'T12:00:00').toLocaleDateString('en-US',yr?{month:'short',day:'numeric',year:'numeric'}:{month:'short',day:'numeric'}):'';
+const crmMoney = n=>n==null||n===''?'—':'$'+Math.round(Number(n)).toLocaleString('en-US');
+const crmShort = n=>{ n=Number(n)||0; return n>=1e6?'$'+(n/1e6).toFixed(n>=1e7?0:1)+'M':n>=1e3?'$'+Math.round(n/1e3)+'K':'$'+Math.round(n); };
+const crmDays = d=>d?Math.round((new Date(crmToday()+'T12:00:00')-new Date(String(d).slice(0,10)+'T12:00:00'))/864e5):null;
+const crmOrg = id=>crm.orgs.find(o=>o.id===id);
+const crmOpp = id=>crm.opps.find(o=>o.id===id);
+const crmContact = id=>crm.contacts.find(c=>c.id===id);
+const crmWeighted = o=>(Number(o.value)||0)*(o.probability??crmStageProb(o.status))/100;
+const crmStageProb = s=>(CRM_STAGES.find(x=>x[0]===s)||[0,0])[1];
+const crmIsOpen = o=>CRM_OPEN.includes(o.status);
+const crmLastInt = orgId=>crm.ints.filter(i=>i.org_id===orgId).sort((a,b)=>String(b.happened_on).localeCompare(String(a.happened_on)))[0]||null;
+const crmLastIntWith = cid=>crm.ints.filter(i=>(i.contact_ids||[]).includes(cid)).sort((a,b)=>String(b.happened_on).localeCompare(String(a.happened_on)))[0]||null;
+const crmMe = ()=>((currentUser&&currentUser.email)||'');
+const crmWho = e=>e && e!=='import' ? (typeof getDisplayName==='function'?getDisplayName(e):e.split('@')[0]) : '';
+const crmStageColor = s=>({'Lead':'#64748b','Qualified':'#0ea5e9','Site visit / scoping':'#6366f1','Proposal sent':'#d97706','Board approval pending':'#9333ea','Won':'#16a34a','Lost':'#b91c1c'})[s]||'#64748b';
+const crmChip = (txt,color)=>`<span style="font-size:11px;padding:2px 8px;border-radius:99px;background:${color}1a;color:${color};font-weight:600;white-space:nowrap">${crmEsc(txt)}</span>`;
+
+async function crmLoad(){
+  const g = p=>sbFetch('GET','/rest/v1/'+p);
+  const [orgs,contacts,opps,ints,dates,files] = await Promise.all([
+    g('crm_orgs?select=*&order=name.asc'), g('crm_contacts?select=*&order=name.asc'), g('crm_opps?select=*&order=created_at.desc'),
+    g('crm_interactions?select=*&order=happened_on.desc,created_at.desc'), g('crm_dates?select=*&order=on_date.asc'), g('crm_files?select=*&order=created_at.desc')]);
+  Object.assign(crm, { orgs:orgs||[], contacts:contacts||[], opps:opps||[], ints:ints||[], dates:dates||[], files:files||[], loaded:true });
+  await crmMakeRenewals();
+}
+// Yearly work: CRM_RENEW_AHEAD days before a won opportunity's renewal date, add next year's as a Lead (once).
+async function crmMakeRenewals(){
+  const cutoff = crmAdd(crmToday(), CRM_RENEW_AHEAD);
+  const due = crm.opps.filter(o=>o.status==='Won' && o.renews_yearly && o.renewal_date && o.renewal_date<=cutoff && !o.renewed_to);
+  for(const o of due){
+    try{
+      const plus = d=>d?crmAdd(d,365):null, yr = new Date(o.renewal_date+'T12:00:00').getFullYear();
+      const res = await sbFetch('POST','/rest/v1/crm_opps',{ org_id:o.org_id, title:o.title.replace(/\s*\(renewal \d{4}\)$/,'')+` (renewal ${yr})`, status:'Lead', probability:crmStageProb('Lead'),
+        value:o.value, scope:o.scope, source:'Existing client', est_start:plus(o.est_start), est_end:plus(o.est_end), renews_yearly:true, renewal_date:plus(o.renewal_date),
+        next_followup:crmAdd(o.renewal_date,-30) < crmToday() ? crmToday() : crmAdd(o.renewal_date,-30), followup_note:'Renewal coming up', created_by:'renewal' });
+      await sbFetch('PATCH',`/rest/v1/crm_opps?id=eq.${o.id}`,{ renewed_to:res[0].id });
+      o.renewed_to = res[0].id; crm.opps.unshift(res[0]);
+    }catch(e){ console.warn('Renewal not created', e); }
+  }
+}
+
+function crmShow(sub, orgId){
+  if(!canPipeline()){ setPortal('tracker'); return; }
+  crm.sub = sub; if(orgId!==undefined) crm.orgId = orgId;
+  view = 'crm';
+  document.querySelectorAll('#pipeline-bar .vtab').forEach(t=>t.classList.toggle('active', t.dataset.crm===(sub==='org'?'orgs':sub)));
+  if(!crm.loaded){ document.getElementById('main-content').innerHTML='<div style="padding:40px;text-align:center;color:var(--text-3)">Loading pipeline…</div>';
+    crmLoad().then(()=>crmRender()).catch(e=>{ document.getElementById('main-content').innerHTML=`<div style="padding:40px;color:#b91c1c">Could not load the pipeline: ${crmEsc(e.message)}</div>`; }); return; }
+  crmRender();
+}
+function crmRender(){
+  const el = document.getElementById('main-content'); if(!el || view!=='crm') return;
+  const body = ({ board:crmBoardHtml, orgs:crmOrgsHtml, org:crmOrgHtml, follow:crmFollowHtml, cal:crmCalHtml, commit:crmCommitHtml })[crm.sub] || crmBoardHtml;
+  el.innerHTML = `<div style="max-width:1300px;margin:0 auto;padding:14px 12px 80px">${body()}</div>`;
+  if(crm.sub==='org') crmLoadQb(crm.orgId);
+}
+const crmCard = (inner,extra='')=>`<div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px;margin-bottom:14px;${extra}">${inner}</div>`;
+const crmH = (t,right='')=>`<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap"><div style="font-size:14px;font-weight:700">${t}</div><div style="display:flex;gap:6px;flex-wrap:wrap">${right}</div></div>`;
+const crmBtn = (label,onclick,primary)=>`<button onclick="${onclick}" style="padding:6px 12px;border-radius:var(--radius-sm);font-size:12px;font-weight:600;cursor:pointer;font-family:inherit;${primary?'background:var(--green);color:#fff;border:none':'background:var(--surface);color:var(--text);border:1px solid var(--border-2)'}">${label}</button>`;
+
+// ---------- Board ----------
+function crmBoardHtml(){
+  const yr = String(new Date().getFullYear());
+  const open = crm.opps.filter(crmIsOpen);
+  const won = crm.opps.filter(o=>o.status==='Won' && String(o.won_at||o.updated_at||'').startsWith(yr));
+  const lost = crm.opps.filter(o=>o.status==='Lost' && String(o.updated_at||'').startsWith(yr));
+  const sum = (l,f=o=>Number(o.value)||0)=>l.reduce((s,o)=>s+f(o),0);
+  const stat = (label,val,sub,color)=>`<div style="flex:1;min-width:150px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:12px"><div style="font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--text-3);font-weight:700">${label}</div><div style="font-size:22px;font-weight:700;color:${color||'var(--text)'};font-family:'DM Mono',monospace">${val}</div><div style="font-size:12px;color:var(--text-3)">${sub}</div></div>`;
+  const col = s=>{ const l = crm.opps.filter(o=>o.status===s).sort((a,b)=>(a.next_followup||'9').localeCompare(b.next_followup||'9'));
+    const shown = s==='Won'||s==='Lost' ? l.filter(o=>String(o.won_at||o.updated_at||'').startsWith(yr)) : l;
+    return `<div style="min-width:230px;flex:1;background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);padding:8px">
+      <div style="border-top:3px solid ${crmStageColor(s)};margin:-8px -8px 8px;border-radius:var(--radius) var(--radius) 0 0;padding:8px 10px 6px;background:var(--surface)">
+        <div style="font-size:12px;font-weight:700">${s} <span style="color:var(--text-3);font-weight:500">· ${shown.length}</span></div>
+        <div style="font-size:12px;color:var(--text-2);font-family:'DM Mono',monospace">${crmShort(sum(shown))}${CRM_OPEN.includes(s)?` <span style="color:var(--text-3)">· weighted ${crmShort(sum(shown,crmWeighted))}</span>`:''}</div>
+        ${s==='Won'||s==='Lost'?`<div style="font-size:10px;color:var(--text-3)">this year</div>`:''}</div>
+      ${shown.map(crmOppCard).join('') || '<div style="font-size:12px;color:var(--text-3);padding:6px">None</div>'}</div>`; };
+  return `${crmH('Pipeline', crmBtn('+ Opportunity','crmEditOpp()',true)+crmBtn('📝 Log interaction','crmLog()'))}
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px">
+      ${stat('Open pipeline',crmShort(sum(open)),`${open.length} opportunit${open.length===1?'y':'ies'}`)}
+      ${stat('Weighted by probability',crmShort(sum(open,crmWeighted)),'what the open work is likely worth','#2563eb')}
+      ${stat('Won '+yr,crmShort(sum(won)),`${won.length} won`,'#16a34a')}
+      ${stat('Lost '+yr,String(lost.length),crmShort(sum(lost))+' in value','#b91c1c')}
+    </div>
+    <div style="display:flex;gap:10px;overflow-x:auto;padding-bottom:8px;align-items:flex-start">${CRM_STAGES.map(s=>col(s[0])).join('')}</div>`;
+}
+function crmOppCard(o){
+  const org = crmOrg(o.org_id)||{}, fu = o.next_followup, late = fu && fu < crmToday() && crmIsOpen(o);
+  return `<div onclick="crmOpenOpp('${o.id}')" style="cursor:pointer;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);padding:9px 10px;margin-bottom:6px">
+    <div style="font-size:13px;font-weight:600;line-height:1.25">${crmEsc(o.title)}</div>
+    <div style="font-size:11px;color:var(--text-3);margin-bottom:4px">${crmEsc(org.name||'')}</div>
+    <div style="display:flex;justify-content:space-between;gap:6px;font-size:12px;align-items:center">
+      <span style="font-family:'DM Mono',monospace;font-weight:600">${o.value?crmShort(o.value):'—'}${crmIsOpen(o)?` <span style="color:var(--text-3);font-weight:400">${o.probability??crmStageProb(o.status)}%</span>`:''}</span>
+      ${fu&&crmIsOpen(o)?`<span style="color:${late?'#b91c1c':'var(--text-2)'};font-weight:${late?700:400}">🔔 ${crmFmt(fu)}</span>`:o.est_start?`<span style="color:var(--text-3)">▶ ${crmFmt(o.est_start)}</span>`:''}
+    </div>${o.status==='Lost'&&o.lost_reason?`<div style="font-size:11px;color:#b91c1c;margin-top:3px">${crmEsc(o.lost_reason)}</div>`:''}</div>`;
+}
+
+// ---------- Organizations ----------
+function crmOrgsHtml(){
+  const q = crm.q.trim().toLowerCase();
+  const rows = crm.orgs.filter(o=>!o.archived && (!crm.type || o.type===crm.type) && (!q || o.name.toLowerCase().includes(q) || crm.contacts.some(c=>c.org_id===o.id && (c.name||'').toLowerCase().includes(q))))
+    .map(o=>{ const li = crmLastInt(o.id), opn = crm.opps.filter(x=>x.org_id===o.id && crmIsOpen(x)); return { o, li, opn, openVal: opn.reduce((s,x)=>s+(Number(x.value)||0),0) }; })
+    .sort((a,b)=>(b.opn.length?1:0)-(a.opn.length?1:0) || String(b.li?.happened_on||'').localeCompare(String(a.li?.happened_on||'')) || a.o.name.localeCompare(b.o.name));
+  const td = 'padding:8px;border-bottom:1px solid var(--border);font-size:13px;vertical-align:top';
+  return crmH(`Organizations <span style="color:var(--text-3);font-weight:500">· ${rows.length}</span>`, crmBtn('+ Organization','crmEditOrg()',true)+crmBtn('📝 Log interaction','crmLog()')) +
+    `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+      <input id="crm-q" placeholder="Search organizations or contacts" value="${crmEsc(crm.q)}" oninput="crm.q=this.value;crmRender();const i=document.getElementById('crm-q');i.focus();i.setSelectionRange(i.value.length,i.value.length)" style="flex:1;min-width:200px;padding:8px 10px;border:1px solid var(--border-2);border-radius:var(--radius-sm);font-size:14px;font-family:inherit">
+      <select onchange="crm.type=this.value;crmRender()" style="padding:8px;border:1px solid var(--border-2);border-radius:var(--radius-sm);font-size:13px;font-family:inherit"><option value="">All types</option>${CRM_TYPES.map(t=>`<option${crm.type===t?' selected':''}>${t}</option>`).join('')}</select></div>` +
+    crmCard(`<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;min-width:640px"><thead><tr style="text-align:left;font-size:11px;color:var(--text-3);text-transform:uppercase">
+      <th style="padding:6px 8px">Organization</th><th style="padding:6px 8px">Contacts</th><th style="padding:6px 8px">Last interaction</th><th style="padding:6px 8px">Open work</th><th style="padding:6px 8px">Follow-up</th></tr></thead><tbody>
+      ${rows.slice(0,300).map(({o,li,opn,openVal})=>{ const d = li?crmDays(li.happened_on):null, quiet = opn.length && (d==null?Math.max(...opn.map(x=>crmDays(x.created_at)||0))>=CRM_QUIET_DAYS:d>=CRM_QUIET_DAYS);
+        const fu = [o.next_followup,...opn.map(x=>x.next_followup)].filter(Boolean).sort()[0];
+        return `<tr style="cursor:pointer" onclick="crmShow('org','${o.id}')"><td style="${td}"><b>${crmEsc(o.name)}</b><div style="font-size:11px;color:var(--text-3)">${crmEsc(o.type)}${o.city?' · '+crmEsc(o.city):''}</div></td>
+          <td style="${td};color:var(--text-2)">${crm.contacts.filter(c=>c.org_id===o.id&&!c.archived).length||'—'}</td>
+          <td style="${td}">${li?`${CRM_KINDS[li.kind]||''} ${crmFmt(li.happened_on,true)} <span style="color:var(--text-3)">(${d===0?'today':d+'d ago'})</span>`:'<span style="color:var(--text-3)">none logged</span>'}${quiet?' '+crmChip('gone quiet','#b45309'):''}</td>
+          <td style="${td}">${opn.length?`${opn.length} · ${crmShort(openVal)}`:'<span style="color:var(--text-3)">—</span>'}</td>
+          <td style="${td};${fu&&fu<crmToday()?'color:#b91c1c;font-weight:600':''}">${fu?crmFmt(fu):'—'}</td></tr>`; }).join('')}
+      </tbody></table></div>${rows.length>300?`<div style="font-size:12px;color:var(--text-3);margin-top:8px">Showing 300. Search to narrow it down.</div>`:''}`);
+}
+
+// ---------- One organization ----------
+function crmOrgHtml(){
+  const o = crmOrg(crm.orgId); if(!o) return crmOrgsHtml();
+  const contacts = crm.contacts.filter(c=>c.org_id===o.id && !c.archived);
+  const opps = crm.opps.filter(x=>x.org_id===o.id).sort((a,b)=>(crmIsOpen(b)?1:0)-(crmIsOpen(a)?1:0) || String(b.created_at).localeCompare(String(a.created_at)));
+  const ints = crm.ints.filter(i=>i.org_id===o.id);
+  const dates = crm.dates.filter(d=>d.org_id===o.id).sort((a,b)=>a.on_date.localeCompare(b.on_date));
+  const files = crm.files.filter(f=>f.org_id===o.id);
+  const li = ints[0], t = crmToday();
+  return `<div style="margin-bottom:10px"><a onclick="crmShow('orgs')" style="cursor:pointer;font-size:13px;color:var(--green-dark)">← Organizations</a></div>
+  ${crmCard(`<div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
+     <div><div style="font-size:20px;font-weight:700">${crmEsc(o.name)}</div>
+       <div style="font-size:13px;color:var(--text-2)">${crmEsc(o.type)}${o.city?' · '+crmEsc(o.city):''}${o.source?' · Source: '+crmEsc(o.source):''}</div>
+       <div style="font-size:12px;color:var(--text-3);margin-top:2px">${[o.address,o.phone,o.website].filter(Boolean).map(crmEsc).join(' · ')}</div>
+       <div style="font-size:13px;margin-top:6px">${li?`Last interaction: <b>${crmFmt(li.happened_on,true)}</b> (${crmDays(li.happened_on)===0?'today':crmDays(li.happened_on)+' days ago'}, ${li.kind.toLowerCase()})`:'No interactions logged yet'}
+         ${o.next_followup?` · 🔔 Follow up <b style="color:${o.next_followup<t?'#b91c1c':'inherit'}">${crmFmt(o.next_followup)}</b>${o.followup_note?' – '+crmEsc(o.followup_note):''}`:''}</div>
+       ${o.notes?`<div style="font-size:13px;color:var(--text-2);margin-top:6px;white-space:pre-wrap">${crmEsc(o.notes)}</div>`:''}</div>
+     <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:flex-start">${crmBtn('📝 Log interaction',`crmLog('${o.id}')`,true)}${crmBtn('+ Contact',`crmEditContact('${o.id}')`)}${crmBtn('+ Opportunity',`crmEditOpp(null,'${o.id}')`)}${crmBtn('+ Date',`crmEditDate('${o.id}')`)}${crmBtn('📎 File',`crmUpload('${o.id}')`)}${crmBtn('Edit',`crmEditOrg('${o.id}')`)}</div></div>`)}
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px;align-items:start">
+   <div>
+    ${crmCard(crmH(`Contacts (${contacts.length})`, crmBtn('+ Contact',`crmEditContact('${o.id}')`)) + (contacts.map(c=>{ const l = crmLastIntWith(c.id);
+      return `<div onclick="crmContactView('${c.id}')" style="cursor:pointer;padding:8px 0;border-bottom:1px solid var(--border)"><div style="font-size:13px;font-weight:600">${crmEsc(c.name)} <span style="font-weight:400;color:var(--text-3)">${crmEsc([c.title,c.role].filter(Boolean).join(' · '))}</span></div>
+        <div style="font-size:12px;color:var(--text-2)">${[c.email,c.phone].filter(Boolean).map(crmEsc).join(' · ')||'<span style="color:var(--text-3)">no email or phone</span>'}</div>
+        <div style="font-size:11px;color:var(--text-3)">${l?`Last talked ${crmFmt(l.happened_on,true)} (${l.kind.toLowerCase()})`:'Never logged'}</div></div>`; }).join('') || '<div style="font-size:13px;color:var(--text-3)">No contacts yet.</div>'))}
+    ${crmCard(crmH(`Opportunities (${opps.length})`, crmBtn('+ Opportunity',`crmEditOpp(null,'${o.id}')`)) + (opps.map(x=>`<div onclick="crmOpenOpp('${x.id}')" style="cursor:pointer;padding:8px 0;border-bottom:1px solid var(--border)">
+      <div style="display:flex;justify-content:space-between;gap:8px"><b style="font-size:13px">${crmEsc(x.title)}</b>${crmChip(x.status,crmStageColor(x.status))}</div>
+      <div style="font-size:12px;color:var(--text-2)">${crmMoney(x.value)}${crmIsOpen(x)?` · ${x.probability??crmStageProb(x.status)}%`:''}${x.est_start?` · ${crmFmt(x.est_start,true)}${x.est_end?' – '+crmFmt(x.est_end,true):''}`:''}${x.next_followup&&crmIsOpen(x)?` · 🔔 ${crmFmt(x.next_followup)}`:''}</div></div>`).join('') || '<div style="font-size:13px;color:var(--text-3)">No opportunities yet.</div>'))}
+    ${crmCard(crmH(`Important dates`, crmBtn('+ Date',`crmEditDate('${o.id}')`)) + (dates.map(d=>`<div onclick="crmEditDate('${o.id}',null,'${d.id}')" style="cursor:pointer;padding:6px 0;border-bottom:1px solid var(--border);font-size:13px;${d.on_date<t?'opacity:.55':''}">📅 <b>${crmFmt(d.on_date,true)}</b> · ${crmEsc(d.title)} <span style="color:var(--text-3)">${crmEsc(d.kind)}${d.opp_id&&crmOpp(d.opp_id)?' · '+crmEsc(crmOpp(d.opp_id).title):''}</span></div>`).join('') || '<div style="font-size:13px;color:var(--text-3)">Board meetings, budget deadlines, bid dates…</div>'))}
+    ${crmCard(crmH(`Files`, crmBtn('📎 Upload',`crmUpload('${o.id}')`)) + crmFilesHtml(files))}
+    ${crmCard(`<div id="crm-qb">${o.qb_customer_name?'<div style="font-size:13px;color:var(--text-3)">Loading QuickBooks history…</div>':'<div style="font-size:13px;color:var(--text-3)">Not linked to a QuickBooks customer. Edit the organization to link one.</div>'}</div>`)}
+   </div>
+   <div>${crmCard(crmH(`Interactions (${ints.length})`, crmBtn('📝 Log',`crmLog('${o.id}')`,true)) + crmIntsHtml(ints))}</div>
+  </div>`;
+}
+function crmIntsHtml(ints, showOrg){
+  return ints.map(i=>{ const who = (i.contact_ids||[]).map(crmContact).filter(Boolean).map(c=>c.name).join(', '), opp = i.opp_id && crmOpp(i.opp_id);
+    return `<div style="padding:9px 0;border-bottom:1px solid var(--border)">
+      <div style="display:flex;justify-content:space-between;gap:8px;font-size:12px"><span><b>${CRM_KINDS[i.kind]||''} ${crmEsc(i.kind)}</b> · ${crmFmt(i.happened_on,true)}${showOrg&&crmOrg(i.org_id)?' · '+crmEsc(crmOrg(i.org_id).name):''}${who?' · with '+crmEsc(who):''}</span>
+        <span style="color:var(--text-3);white-space:nowrap">${crmEsc(crmWho(i.created_by))} <a onclick="crmDeleteInt('${i.id}')" title="Delete" style="cursor:pointer;margin-left:6px">✕</a></span></div>
+      ${opp?`<div style="font-size:11px;color:var(--text-3)">Re: ${crmEsc(opp.title)}</div>`:''}
+      ${i.summary?`<div style="font-size:13px;margin-top:3px;white-space:pre-wrap">${crmEsc(i.summary)}</div>`:''}</div>`; }).join('') || '<div style="font-size:13px;color:var(--text-3)">Nothing logged yet. Log calls, visits and emails here so anyone can see the history before reaching out.</div>';
+}
+function crmFilesHtml(files){
+  return files.map(f=>`<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--border);font-size:13px">
+    <a onclick="crmOpenFile('${f.id}')" style="cursor:pointer;color:var(--green-dark)">📄 ${crmEsc(f.file_name)}</a>
+    <span style="color:var(--text-3);font-size:12px;white-space:nowrap">${crmEsc(f.kind)}${f.opp_id&&crmOpp(f.opp_id)?' · '+crmEsc(crmOpp(f.opp_id).title):''} · ${crmFmt(f.created_at)} <a onclick="crmDeleteFile('${f.id}')" style="cursor:pointer;margin-left:4px">✕</a></span></div>`).join('') || '<div style="font-size:13px;color:var(--text-3)">Proposals, contracts and other documents.</div>';
+}
+async function crmLoadQb(orgId){
+  const o = crmOrg(orgId), box = document.getElementById('crm-qb'); if(!o || !o.qb_customer_name || !box) return;
+  const name = o.qb_customer_name;
+  if(!crm.qb[name]){
+    try{
+      const enc = encodeURIComponent(name);
+      const [est, inv] = await Promise.all([
+        sbFetch('GET',`/rest/v1/qb_estimates?customer_name=eq.${enc}&select=estimate_number,estimate_date,total,qb_status&order=estimate_date.desc`),
+        sbFetch('GET',`/rest/v1/qb_invoices?customer_name=eq.${enc}&select=total,balance,txn_date`)]);
+      crm.qb[name] = { est:est||[], inv:inv||[] };
+    }catch(e){ box.innerHTML = `<div style="font-size:13px;color:#b91c1c">Could not load QuickBooks history.</div>`; return; }
+  }
+  const { est, inv } = crm.qb[name], b2 = document.getElementById('crm-qb'); if(!b2 || crm.orgId!==orgId) return;
+  const acc = est.filter(e=>['Accepted','Closed','Converted'].includes(e.qb_status));
+  b2.innerHTML = crmH('QuickBooks history') + `<div style="font-size:13px;margin-bottom:6px">${est.length} estimates (${acc.length} accepted, ${crmShort(acc.reduce((s,e)=>s+(Number(e.total)||0),0))}) · ${inv.length} invoices, ${crmShort(inv.reduce((s,i)=>s+(Number(i.total)||0),0))} billed${inv.some(i=>Number(i.balance)>0)?`, ${crmShort(inv.reduce((s,i)=>s+(Number(i.balance)||0),0))} open`:''}</div>` +
+    est.slice(0,8).map(e=>`<div style="display:flex;justify-content:space-between;font-size:12px;padding:3px 0;border-bottom:1px solid var(--border)"><span>#${crmEsc(e.estimate_number)} · ${crmFmt(e.estimate_date,true)}</span><span>${crmMoney(e.total)} <span style="color:var(--text-3)">${crmEsc(e.qb_status||'')}</span></span></div>`).join('') +
+    (est.length>8?`<div style="font-size:12px;color:var(--text-3);margin-top:4px">and ${est.length-8} more in Business Ops → Estimates</div>`:'');
+}
+
+// ---------- Follow-ups ----------
+function crmFollowItems(){
+  const t = crmToday(), items = [];
+  for(const o of crm.opps) if(crmIsOpen(o) && o.next_followup) items.push({ date:o.next_followup, org:crmOrg(o.org_id), opp:o, note:o.followup_note });
+  for(const o of crm.orgs) if(!o.archived && o.next_followup) items.push({ date:o.next_followup, org:o, note:o.followup_note });
+  return items.filter(i=>i.org).sort((a,b)=>a.date.localeCompare(b.date));
+}
+function crmQuietOrgs(){
+  return crm.orgs.filter(o=>!o.archived).map(o=>{ const opn = crm.opps.filter(x=>x.org_id===o.id && crmIsOpen(x)); if(!opn.length) return null;
+    // nothing logged yet: count from when the oldest open opportunity was added
+    const li = crmLastInt(o.id), days = li ? crmDays(li.happened_on) : Math.max(...opn.map(x=>crmDays(x.created_at)||0));
+    return days>=CRM_QUIET_DAYS ? { o, li, days, opn } : null; }).filter(Boolean).sort((a,b)=>b.days-a.days);
+}
+function crmFollowHtml(){
+  const t = crmToday(), we = crmWeekEnd(), items = crmFollowItems();
+  const over = items.filter(i=>i.date<t), week = items.filter(i=>i.date>=t && i.date<=we), later = items.filter(i=>i.date>we).slice(0,15);
+  const dates = crm.dates.filter(d=>d.on_date>=t && d.on_date<=crmAdd(t,30));
+  const quiet = crmQuietOrgs();
+  const renew = crm.opps.filter(o=>o.created_by==='renewal' && crmIsOpen(o));
+  const row = i=>`<div style="display:flex;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid var(--border);align-items:center;flex-wrap:wrap">
+    <div style="cursor:pointer;flex:1;min-width:200px" onclick="${i.opp?`crmOpenOpp('${i.opp.id}')`:`crmShow('org','${i.org.id}')`}"><div style="font-size:13px;font-weight:600">${crmEsc(i.org.name)}${i.opp?` <span style="font-weight:400">› ${crmEsc(i.opp.title)}</span>`:''}</div>
+      <div style="font-size:12px;color:var(--text-2)">${i.note?crmEsc(i.note):'<span style="color:var(--text-3)">no note</span>'}${(()=>{ const l=crmLastInt(i.org.id); return l?` · last talked ${crmFmt(l.happened_on,true)}`:''; })()}</div></div>
+    <div style="display:flex;gap:6px;align-items:center"><span style="font-size:12px;font-weight:600;color:${i.date<t?'#b91c1c':'var(--text-2)'};white-space:nowrap">${crmFmt(i.date)}</span>${crmBtn('📝 Log',`crmLog('${i.org.id}'${i.opp?`,'${i.opp.id}'`:''})`,true)}</div></div>`;
+  const sec = (title,color,l,fn,empty)=>crmCard(`<div style="font-size:13px;font-weight:700;color:${color};margin-bottom:6px">${title} (${l.length})</div>${l.map(fn).join('') || `<div style="font-size:13px;color:var(--text-3)">${empty}</div>`}`);
+  return crmH('Follow-ups', crmBtn('📝 Log interaction','crmLog()',true)) +
+    `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:14px;align-items:start"><div>` +
+    sec('⚠ Overdue','#b91c1c',over,row,'Nothing overdue.') + sec('This week','#1e5631',week,row,'Nothing due this week.') + sec('Later','var(--text-2)',later,row,'Nothing scheduled.') +
+    `</div><div>` +
+    sec('📅 Important dates, next 30 days','#9333ea',dates,d=>`<div onclick="crmShow('org','${d.org_id}')" style="cursor:pointer;padding:7px 0;border-bottom:1px solid var(--border);font-size:13px"><b>${crmFmt(d.on_date)}</b> · ${crmEsc(d.title)} <span style="color:var(--text-3)">${crmEsc((crmOrg(d.org_id)||{}).name||'')} · ${crmEsc(d.kind)}</span></div>`,'No board meetings or deadlines in the next 30 days.') +
+    sec(`🤫 Gone quiet (${CRM_QUIET_DAYS}+ days, with open work)`,'#b45309',quiet,q=>`<div onclick="crmShow('org','${q.o.id}')" style="cursor:pointer;padding:7px 0;border-bottom:1px solid var(--border);font-size:13px"><b>${crmEsc(q.o.name)}</b> <span style="color:var(--text-3)">· ${q.li?`last ${q.li.kind.toLowerCase()} ${crmFmt(q.li.happened_on,true)}`:'nothing logged'} · ${q.days} days · ${q.opn.length} open (${crmShort(q.opn.reduce((s,x)=>s+(Number(x.value)||0),0))})</span></div>`,'Everyone with open work has been contacted recently.') +
+    sec('🔁 Renewals','#0ea5e9',renew,o=>`<div onclick="crmOpenOpp('${o.id}')" style="cursor:pointer;padding:7px 0;border-bottom:1px solid var(--border);font-size:13px"><b>${crmEsc((crmOrg(o.org_id)||{}).name||'')}</b> › ${crmEsc(o.title)} <span style="color:var(--text-3)">· ${crmMoney(o.value)}${o.renewal_date?' · renews '+crmFmt(o.renewal_date,true):''}</span></div>`,`Won work marked "renews yearly" shows up here as a new Lead ${CRM_RENEW_AHEAD} days before it renews.`) +
+    `</div></div>`;
+}
+
+// ---------- Calendar ----------
+function crmCalHtml(){
+  const m = crm.calMonth || crmToday().slice(0,7); crm.calMonth = m;
+  const [y,mo] = m.split('-').map(Number), first = new Date(y,mo-1,1), days = new Date(y,mo,0).getDate(), lead = first.getDay(), t = crmToday();
+  const ev = {}; const add = (d,html)=>{ if(d && d.startsWith(m)) (ev[d]=ev[d]||[]).push(html); };
+  for(const d of crm.dates) add(d.on_date, `<div onclick="crmShow('org','${d.org_id}')" style="background:#f3e8ff;color:#6b21a8">📅 ${crmEsc(d.title)} · ${crmEsc((crmOrg(d.org_id)||{}).name||'')}</div>`);
+  for(const i of crmFollowItems()) add(i.date, `<div onclick="${i.opp?`crmOpenOpp('${i.opp.id}')`:`crmShow('org','${i.org.id}')`}" style="background:${i.date<t?'#fee2e2':'#fef3c7'};color:${i.date<t?'#991b1b':'#92400e'}">🔔 ${crmEsc(i.org.name)}${i.opp?' › '+crmEsc(i.opp.title):''}</div>`);
+  for(const o of crm.opps.filter(o=>crmIsOpen(o)||o.status==='Won')){ const n = crmEsc((crmOrg(o.org_id)||{}).name||'')+' › '+crmEsc(o.title), c = o.status==='Won'?'#dcfce7;color:#166534':'#e0f2fe;color:#075985';
+    add(o.est_start, `<div onclick="crmOpenOpp('${o.id}')" style="background:${c}">▶ Start: ${n}</div>`); add(o.est_end, `<div onclick="crmOpenOpp('${o.id}')" style="background:${c}">■ End: ${n}</div>`); }
+  const shift = n=>{ const d=new Date(y,mo-1+n,1); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0'); };
+  let cells = ''; for(let i=0;i<lead;i++) cells += '<div></div>';
+  for(let d=1; d<=days; d++){ const iso = `${m}-${String(d).padStart(2,'0')}`;
+    cells += `<div style="min-height:86px;background:var(--surface);border:1px solid ${iso===t?'var(--green)':'var(--border)'};border-radius:6px;padding:4px;font-size:11px;overflow:hidden">
+      <div style="font-weight:700;color:${iso===t?'var(--green-dark)':'var(--text-3)'};margin-bottom:2px">${d}</div>
+      ${(ev[iso]||[]).map(h=>h.replace('<div ','<div class="crm-ev" ')).join('')}</div>`; }
+  return `<style>.crm-ev{cursor:pointer;border-radius:4px;padding:2px 4px;margin-bottom:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}</style>` +
+    crmH(`${first.toLocaleDateString('en-US',{month:'long',year:'numeric'})}`, crmBtn('‹',`crm.calMonth='${shift(-1)}';crmRender()`)+crmBtn('Today',`crm.calMonth=null;crmRender()`)+crmBtn('›',`crm.calMonth='${shift(1)}';crmRender()`)+crmBtn('+ Date','crmEditDate()',true)) +
+    `<div style="font-size:12px;color:var(--text-3);margin-bottom:8px">📅 board meetings and other dates · 🔔 follow-ups · ▶ ■ estimated project start and end (green = won, blue = still open)</div>
+    <div style="overflow-x:auto"><div style="display:grid;grid-template-columns:repeat(7,minmax(110px,1fr));gap:4px;min-width:780px">
+      ${['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(d=>`<div style="font-size:11px;font-weight:700;color:var(--text-3);text-align:center">${d}</div>`).join('')}${cells}</div></div>`;
+}
+
+// ---------- Commitments by month ----------
+function crmCommitHtml(){
+  const start = crmToday().slice(0,7), months = []; { let [y,m] = start.split('-').map(Number); for(let i=0;i<12;i++){ months.push(`${y}-${String(m).padStart(2,'0')}`); m++; if(m>12){m=1;y++;} } }
+  const spread = o=>{ if(!o.est_start) return []; const s = o.est_start.slice(0,7), e = (o.est_end||o.est_start).slice(0,7); const ms = months.filter(x=>x>=s && x<=e);
+    let n = 0; { let [y,m]=s.split('-').map(Number); while(`${y}-${String(m).padStart(2,'0')}`<=e && n<60){ n++; m++; if(m>12){m=1;y++;} } } return ms.map(x=>[x, (Number(o.value)||0)/Math.max(n,1)]); };
+  const rows = months.map(mm=>({ m:mm, won:0, open:0, weighted:0, opps:[] }));
+  const pick = mm=>rows.find(r=>r.m===mm);
+  const relevant = crm.opps.filter(o=>o.status==='Won' || crmIsOpen(o));
+  for(const o of relevant) for(const [mm,v] of spread(o)){ const r = pick(mm); if(!r) continue;
+    if(o.status==='Won') r.won += v; else { r.open += v; r.weighted += v*(o.probability??crmStageProb(o.status))/100; } if(!r.opps.includes(o)) r.opps.push(o); }
+  const max = Math.max(1, ...rows.map(r=>r.won+r.open));
+  const noDates = relevant.filter(o=>!o.est_start);
+  return crmH('Committed and likely work by month') +
+    `<div style="font-size:12px;color:var(--text-3);margin-bottom:10px">Each opportunity's value is spread evenly from its estimated start to its estimated end. <span style="color:#16a34a;font-weight:700">■</span> Won (committed) · <span style="color:#2563eb;font-weight:700">■</span> weighted by probability · <span style="color:#bfdbfe;font-weight:700">■</span> rest of the open value if it all converts</div>` +
+    crmCard(rows.map(r=>`<div style="display:grid;grid-template-columns:80px 1fr 270px;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--border);font-size:12px">
+      <div style="font-weight:700">${new Date(r.m+'-15T12:00:00').toLocaleDateString('en-US',{month:'short',year:'2-digit'})}</div>
+      <div style="display:flex;height:16px;background:var(--bg);border-radius:4px;overflow:hidden" title="${r.opps.map(o=>crmEsc(o.title)).join(', ')}">
+        <div style="width:${r.won/max*100}%;background:#16a34a"></div><div style="width:${r.weighted/max*100}%;background:#2563eb"></div><div style="width:${(r.open-r.weighted)/max*100}%;background:#bfdbfe"></div></div>
+      <div style="font-family:'DM Mono',monospace">${crmShort(r.won)} won · ${crmShort(r.weighted)} likely <span style="color:var(--text-3)">/ ${crmShort(r.open)} open</span></div></div>
+      ${r.opps.length?`<div style="font-size:11px;color:var(--text-3);padding:2px 0 6px 90px">${r.opps.map(o=>`<a onclick="crmOpenOpp('${o.id}')" style="cursor:pointer;color:${o.status==='Won'?'#166534':'#1d4ed8'}">${crmEsc((crmOrg(o.org_id)||{}).name||'')} › ${crmEsc(o.title)}</a>`).join(' · ')}</div>`:''}`).join('')) +
+    (noDates.length?crmCard(`<div style="font-size:13px;font-weight:700;margin-bottom:6px">No estimated dates yet (${noDates.length}), so they aren't on the chart</div>`+noDates.map(o=>`<div onclick="crmOpenOpp('${o.id}')" style="cursor:pointer;font-size:13px;padding:4px 0">${crmEsc((crmOrg(o.org_id)||{}).name||'')} › ${crmEsc(o.title)} <span style="color:var(--text-3)">· ${crmEsc(o.status)} · ${crmMoney(o.value)}</span></div>`).join('')):'');
+}
+
+// ---------- Forms ----------
+function crmModal(html, wide){
+  document.getElementById('crm-overlay')?.remove();
+  const ov = document.createElement('div'); ov.className='modal-overlay centered'; ov.id='crm-overlay'; ov.style.zIndex='1000';
+  ov.onclick = e=>{ if(e.target===ov) ov.remove(); };
+  ov.innerHTML = `<div class="modal-sheet" style="max-width:${wide?760:560}px"><div class="sheet-handle"></div>${html}</div>`;
+  document.body.appendChild(ov); return ov;
+}
+const crmClose = ()=>document.getElementById('crm-overlay')?.remove();
+const crmIn = 'width:100%;padding:9px 11px;border:1px solid var(--border-2);border-radius:var(--radius-sm);font-size:14px;font-family:inherit;background:var(--bg);box-sizing:border-box';
+const crmF = (label,inner,half)=>`<div style="${half?'':'grid-column:1/-1;'}margin-bottom:2px"><div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:var(--text-3);margin-bottom:4px">${label}</div>${inner}</div>`;
+const crmV = id=>{ const e=document.getElementById(id); return e ? e.value.trim() : ''; };
+const crmGrid = inner=>`<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">${inner}</div>`;
+const crmSel = (id,opts,val,blank)=>`<select id="${id}" style="${crmIn}">${blank!==undefined?`<option value="">${blank}</option>`:''}${opts.map(o=>Array.isArray(o)?`<option value="${crmEsc(o[0])}"${String(o[0])===String(val??'')?' selected':''}>${crmEsc(o[1])}</option>`:`<option${o===val?' selected':''}>${crmEsc(o)}</option>`).join('')}</select>`;
+const crmActions = (save, del)=>`<div style="display:flex;justify-content:space-between;gap:8px;margin-top:16px"><div>${del||''}</div><div style="display:flex;gap:8px"><button class="btn-cancel" onclick="crmClose()">Cancel</button><button class="btn-save" id="crm-save" onclick="${save}">Save</button></div></div><div id="crm-err" style="color:#b91c1c;font-size:12px;margin-top:6px"></div>`;
+const crmErr = m=>{ const e=document.getElementById('crm-err'); if(e) e.textContent=m; const b=document.getElementById('crm-save'); if(b){ b.disabled=false; b.textContent='Save'; } };
+const crmBusy = ()=>{ const b=document.getElementById('crm-save'); if(b){ b.disabled=true; b.textContent='Saving…'; } };
+const crmOrgPicker = (id,val)=>`<input id="${id}" list="${id}-list" style="${crmIn}" placeholder="Start typing a name" value="${crmEsc((crmOrg(val)||{}).name||'')}" oninput="crmPickerChanged('${id}')"><datalist id="${id}-list">${crm.orgs.filter(o=>!o.archived).map(o=>`<option value="${crmEsc(o.name)}">`).join('')}</datalist>`;
+const crmOrgFromPicker = id=>{ const n = crmV(id).toLowerCase(); return crm.orgs.find(o=>o.name.toLowerCase()===n); };
+async function crmAfterSave(){ crmClose(); await crmLoad(); crmRender(); }
+
+// Log an interaction: built to take 15 seconds on a phone
+function crmLog(orgId, oppId){
+  const kinds = Object.keys(CRM_KINDS);
+  crmModal(`<div class="sheet-title">📝 Log interaction</div>
+    ${crmGrid(crmF('Organization', crmOrgPicker('crm-l-org',orgId)) +
+      `<div id="crm-l-people" style="grid-column:1/-1"></div>` +
+      crmF('How', `<div id="crm-l-kind" style="display:flex;gap:6px;flex-wrap:wrap">${kinds.map((k,i)=>`<button type="button" data-k="${k}" onclick="document.querySelectorAll('#crm-l-kind button').forEach(b=>b.dataset.on='');this.dataset.on='1';crmKindStyle()" data-on="${i===0?'1':''}" style="padding:7px 12px;border-radius:99px;border:1px solid var(--border-2);font-size:13px;cursor:pointer;font-family:inherit">${CRM_KINDS[k]} ${k}</button>`).join('')}</div>`) +
+      crmF('Date', `<input id="crm-l-date" type="date" style="${crmIn}" value="${crmToday()}">`, true) +
+      `<div id="crm-l-oppbox" style="margin-bottom:2px"></div>` +
+      crmF('What happened', `<textarea id="crm-l-sum" rows="4" style="${crmIn}" placeholder="Who you talked to, what they need, timing, budget, next steps"></textarea>`) +
+      crmF('Next follow-up (optional)', `<input id="crm-l-fu" type="date" style="${crmIn}">`, true) +
+      crmF('Follow-up note', `<input id="crm-l-funote" style="${crmIn}" placeholder="e.g. send revised proposal">`, true))}
+    <div id="crm-l-fuhint" style="font-size:11px;color:var(--text-3);margin-top:4px"></div>
+    ${crmActions('crmSaveLog()')}`);
+  crmKindStyle(); crmPickerChanged('crm-l-org', oppId);
+}
+function crmKindStyle(){ document.querySelectorAll('#crm-l-kind button').forEach(b=>{ b.style.background = b.dataset.on ? 'var(--green)' : 'var(--surface)'; b.style.color = b.dataset.on ? '#fff' : 'var(--text)'; }); }
+function crmPickerChanged(id, oppId){
+  if(id!=='crm-l-org') return;
+  const o = crmOrgFromPicker('crm-l-org'), box = document.getElementById('crm-l-people'), ob = document.getElementById('crm-l-oppbox'); if(!box) return;
+  if(!o){ box.innerHTML = crmV('crm-l-org') ? `<div style="font-size:12px;color:var(--text-3)">Not in the list yet. <a style="cursor:pointer;color:var(--green-dark)" onclick="crmEditOrg(null,'${crmEsc(crmV('crm-l-org')).replace(/'/g,"\\'")}',true)">Add "${crmEsc(crmV('crm-l-org'))}" as a new organization</a></div>` : ''; ob.innerHTML=''; return; }
+  const cs = crm.contacts.filter(c=>c.org_id===o.id && !c.archived);
+  box.innerHTML = crmF('With', `<div style="display:flex;gap:6px;flex-wrap:wrap">${cs.map(c=>`<label style="display:flex;gap:4px;align-items:center;font-size:13px;padding:5px 10px;border:1px solid var(--border-2);border-radius:99px;cursor:pointer"><input type="checkbox" class="crm-l-c" value="${c.id}"> ${crmEsc(c.name)}${c.title||c.role?` <span style="color:var(--text-3);font-size:11px">${crmEsc(c.title||c.role)}</span>`:''}</label>`).join('')}
+    <a onclick="crmQuickContact()" style="cursor:pointer;font-size:12px;color:var(--green-dark);align-self:center">+ new person</a></div><div id="crm-l-newc"></div>`);
+  const opps = crm.opps.filter(x=>x.org_id===o.id && (crmIsOpen(x) || x.id===oppId));
+  ob.innerHTML = crmF('About', crmSel('crm-l-opp', opps.map(x=>[x.id, x.title]), oppId||'', 'General (no specific opportunity)'), true);
+  const showHint = ()=>{ const x = crmOpp(crmV('crm-l-opp')), cur = x ? x.next_followup : o.next_followup;
+    document.getElementById('crm-l-fuhint').textContent = cur ? `Current follow-up: ${crmFmt(cur,true)}. Leave the date blank to clear it, or pick a new one.` : ''; };
+  document.getElementById('crm-l-opp').onchange = showHint; showHint();
+}
+function crmQuickContact(){
+  const b = document.getElementById('crm-l-newc'); if(!b) return;
+  b.innerHTML = `<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:8px"><input id="crm-nc-name" placeholder="Name" style="${crmIn}"><input id="crm-nc-title" placeholder="Title (e.g. Athletic Director)" style="${crmIn}"><input id="crm-nc-email" placeholder="Email" style="${crmIn}"><input id="crm-nc-phone" placeholder="Phone" style="${crmIn}"></div><div style="font-size:11px;color:var(--text-3);margin-top:4px">Saved to the organization when you save the log.</div>`;
+}
+async function crmSaveLog(){
+  const o = crmOrgFromPicker('crm-l-org'); if(!o) return crmErr('Pick an organization from the list (or add it as new).');
+  crmBusy();
+  try{
+    const ids = [...document.querySelectorAll('.crm-l-c:checked')].map(c=>c.value);
+    if(crmV('crm-nc-name')){ const r = await sbFetch('POST','/rest/v1/crm_contacts',{ org_id:o.id, name:crmV('crm-nc-name'), title:crmV('crm-nc-title')||null, email:crmV('crm-nc-email')||null, phone:crmV('crm-nc-phone')||null, created_by:crmMe() }); ids.push(r[0].id); }
+    const oppId = crmV('crm-l-opp') || null, kind = (document.querySelector('#crm-l-kind button[data-on="1"]')||{}).dataset?.k || 'Call';
+    await sbFetch('POST','/rest/v1/crm_interactions',{ org_id:o.id, opp_id:oppId, contact_ids:ids, kind, happened_on:crmV('crm-l-date')||crmToday(), summary:crmV('crm-l-sum')||null, created_by:crmMe() });
+    const fu = { next_followup:crmV('crm-l-fu')||null, followup_note:crmV('crm-l-fu')?(crmV('crm-l-funote')||null):null };
+    if(oppId) await sbFetch('PATCH',`/rest/v1/crm_opps?id=eq.${oppId}`,{ ...fu, updated_at:new Date().toISOString() });
+    else if(fu.next_followup || o.next_followup) await sbFetch('PATCH',`/rest/v1/crm_orgs?id=eq.${o.id}`, fu);
+    await crmAfterSave();
+  }catch(e){ crmErr('Could not save: '+e.message); }
+}
+
+function crmEditOrg(id, presetName, backToLog){
+  crm._backToLog = !!backToLog;
+  const o = id ? crmOrg(id) : { name:presetName||'', type:'School district', source:'' };
+  crmModal(`<div class="sheet-title">${id?'Edit organization':'New organization'}</div>
+    ${crmGrid(crmF('Name', `<input id="crm-o-name" style="${crmIn}" value="${crmEsc(o.name)}" placeholder="e.g. Olentangy Local Schools">`) +
+      crmF('Type', crmSel('crm-o-type', CRM_TYPES, o.type), true) + crmF('Source (how we met them)', crmSel('crm-o-source', CRM_SOURCES, o.source, '—'), true) +
+      crmF('City', `<input id="crm-o-city" style="${crmIn}" value="${crmEsc(o.city||'')}">`, true) + crmF('Phone', `<input id="crm-o-phone" style="${crmIn}" value="${crmEsc(o.phone||'')}">`, true) +
+      crmF('Address', `<input id="crm-o-address" style="${crmIn}" value="${crmEsc(o.address||'')}">`, true) + crmF('Website', `<input id="crm-o-web" style="${crmIn}" value="${crmEsc(o.website||'')}">`, true) +
+      crmF('QuickBooks customer name (links estimate and invoice history)', `<input id="crm-o-qb" list="crm-o-qb-list" style="${crmIn}" value="${crmEsc(o.qb_customer_name||'')}"><datalist id="crm-o-qb-list">${[...new Set(crm.orgs.map(x=>x.qb_customer_name).filter(Boolean))].map(n=>`<option value="${crmEsc(n)}">`).join('')}</datalist>`) +
+      crmF('Follow up on', `<input id="crm-o-fu" type="date" style="${crmIn}" value="${o.next_followup||''}">`, true) + crmF('Follow-up note', `<input id="crm-o-funote" style="${crmIn}" value="${crmEsc(o.followup_note||'')}">`, true) +
+      crmF('Notes', `<textarea id="crm-o-notes" rows="3" style="${crmIn}">${crmEsc(o.notes||'')}</textarea>`))}
+    ${crmActions(`crmSaveOrg(${id?`'${id}'`:'null'})`, id?`<button class="btn-cancel" style="color:#b91c1c" onclick="crmArchiveOrg('${id}')">${o.archived?'Restore':'Archive'}</button>`:'')}`);
+}
+async function crmSaveOrg(id){
+  const name = crmV('crm-o-name'); if(!name) return crmErr('Give it a name.');
+  if(crm.orgs.some(o=>o.id!==id && o.name.toLowerCase()===name.toLowerCase())) return crmErr('There is already an organization with that name.');
+  const row = { name, type:crmV('crm-o-type'), source:crmV('crm-o-source')||null, city:crmV('crm-o-city')||null, phone:crmV('crm-o-phone')||null, address:crmV('crm-o-address')||null, website:crmV('crm-o-web')||null,
+    qb_customer_name:crmV('crm-o-qb')||null, next_followup:crmV('crm-o-fu')||null, followup_note:crmV('crm-o-funote')||null, notes:crmV('crm-o-notes')||null, updated_at:new Date().toISOString() };
+  crmBusy();
+  try{
+    if(id) await sbFetch('PATCH',`/rest/v1/crm_orgs?id=eq.${id}`, row);
+    else { const r = await sbFetch('POST','/rest/v1/crm_orgs',{ ...row, created_by:crmMe() }); id = r[0].id; }
+    const back = crm._backToLog; crm._backToLog = false;
+    await crmAfterSave(); if(back) crmLog(id); else crmShow('org', id);
+  }catch(e){ crmErr('Could not save: '+e.message); }
+}
+async function crmArchiveOrg(id){ const o = crmOrg(id); if(!o.archived && !confirm(`Archive ${o.name}? It disappears from lists but keeps its history.`)) return;
+  await sbFetch('PATCH',`/rest/v1/crm_orgs?id=eq.${id}`,{ archived:!o.archived }); await crmAfterSave(); crmShow('orgs'); }
+
+function crmEditContact(orgId, id){
+  const c = id ? crmContact(id) : { org_id:orgId };
+  crmModal(`<div class="sheet-title">${id?'Edit contact':'New contact'} · ${crmEsc((crmOrg(c.org_id)||{}).name||'')}</div>
+    ${crmGrid(crmF('Name', `<input id="crm-c-name" style="${crmIn}" value="${crmEsc(c.name||'')}">`) + crmF('Title', `<input id="crm-c-title" style="${crmIn}" value="${crmEsc(c.title||'')}" placeholder="e.g. Director of Operations">`, true) +
+      crmF('Role', crmSel('crm-c-role', CRM_ROLES, c.role, '—'), true) + crmF('Email', `<input id="crm-c-email" type="email" style="${crmIn}" value="${crmEsc(c.email||'')}">`, true) + crmF('Phone', `<input id="crm-c-phone" type="tel" style="${crmIn}" value="${crmEsc(c.phone||'')}">`, true) +
+      crmF('Notes (kids, alma mater, how they like to be contacted…)', `<textarea id="crm-c-notes" rows="3" style="${crmIn}">${crmEsc(c.notes||'')}</textarea>`))}
+    ${crmActions(`crmSaveContact('${c.org_id}',${id?`'${id}'`:'null'})`, id?`<button class="btn-cancel" style="color:#b91c1c" onclick="crmArchiveContact('${id}')">Remove</button>`:'')}`);
+}
+async function crmSaveContact(orgId, id){
+  const name = crmV('crm-c-name'); if(!name) return crmErr('Add a name.');
+  const row = { name, title:crmV('crm-c-title')||null, role:crmV('crm-c-role')||null, email:crmV('crm-c-email')||null, phone:crmV('crm-c-phone')||null, notes:crmV('crm-c-notes')||null };
+  crmBusy();
+  try{ if(id) await sbFetch('PATCH',`/rest/v1/crm_contacts?id=eq.${id}`, row); else await sbFetch('POST','/rest/v1/crm_contacts',{ ...row, org_id:orgId, created_by:crmMe() }); await crmAfterSave(); }
+  catch(e){ crmErr('Could not save: '+e.message); }
+}
+async function crmArchiveContact(id){ if(!confirm('Remove this contact? Past interactions keep their history.')) return; await sbFetch('PATCH',`/rest/v1/crm_contacts?id=eq.${id}`,{ archived:true }); await crmAfterSave(); }
+function crmContactView(id){
+  const c = crmContact(id); if(!c) return; const ints = crm.ints.filter(i=>(i.contact_ids||[]).includes(id));
+  crmModal(`<div class="sheet-title">${crmEsc(c.name)}</div>
+    <div style="font-size:13px;color:var(--text-2);margin-bottom:4px">${crmEsc([c.title,c.role].filter(Boolean).join(' · '))} · ${crmEsc((crmOrg(c.org_id)||{}).name||'')}</div>
+    <div style="font-size:14px;margin-bottom:8px">${c.email?`<a href="mailto:${crmEsc(c.email)}">${crmEsc(c.email)}</a>`:''}${c.email&&c.phone?' · ':''}${c.phone?`<a href="tel:${crmEsc(c.phone)}">${crmEsc(c.phone)}</a>`:''}</div>
+    ${c.notes?`<div style="font-size:13px;background:var(--bg);border-radius:6px;padding:8px;margin-bottom:8px;white-space:pre-wrap">${crmEsc(c.notes)}</div>`:''}
+    <div style="font-size:13px;font-weight:700;margin:10px 0 4px">${ints.length?`Talked ${ints.length} time${ints.length===1?'':'s'} · last ${crmFmt(ints[0].happened_on,true)}`:'Never logged'}</div>
+    ${crmIntsHtml(ints)}
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">${crmBtn('Edit',`crmEditContact('${c.org_id}','${c.id}')`)}${crmBtn('📝 Log interaction',`crmLog('${c.org_id}');setTimeout(()=>{const b=document.querySelector('.crm-l-c[value=&quot;${c.id}&quot;]');if(b)b.checked=true;},50)`,true)}</div>`);
+}
+
+function crmOpenOpp(id){ crmEditOpp(id); }
+function crmEditOpp(id, orgId){
+  const o = id ? crmOpp(id) : { org_id:orgId||null, status:'Lead', probability:crmStageProb('Lead'), source:(crmOrg(orgId)||{}).source||'' };
+  const ints = id ? crm.ints.filter(i=>i.opp_id===id) : [], files = id ? crm.files.filter(f=>f.opp_id===id) : [], dates = id ? crm.dates.filter(d=>d.opp_id===id) : [];
+  crmModal(`<div class="sheet-title">${id?crmEsc(o.title):'New opportunity'}</div>
+    ${id?`<div style="font-size:13px;margin:-4px 0 10px"><a onclick="crmClose();crmShow('org','${o.org_id}')" style="cursor:pointer;color:var(--green-dark)">${crmEsc((crmOrg(o.org_id)||{}).name||'')} →</a></div>`:''}
+    ${crmGrid((id?'':crmF('Organization', crmOrgPicker('crm-p-org', o.org_id))) +
+      crmF('Project / opportunity', `<input id="crm-p-title" style="${crmIn}" value="${crmEsc(o.title||'')}" placeholder="e.g. Stadium turf replacement">`) +
+      crmF('Status', crmSel('crm-p-status', CRM_STAGES.map(s=>s[0]), o.status), true) +
+      crmF('Probability (%)', `<input id="crm-p-prob" type="number" min="0" max="100" step="5" style="${crmIn}" value="${o.probability??crmStageProb(o.status)}">`, true) +
+      crmF('Estimated value ($)', `<input id="crm-p-value" type="number" step="1000" style="${crmIn}" value="${o.value??''}">`, true) +
+      crmF('Source', crmSel('crm-p-source', CRM_SOURCES, o.source, '—'), true) +
+      crmF('Estimated start', `<input id="crm-p-start" type="date" style="${crmIn}" value="${o.est_start||''}">`, true) + crmF('Estimated end', `<input id="crm-p-end" type="date" style="${crmIn}" value="${o.est_end||''}">`, true) +
+      crmF('Follow up on', `<input id="crm-p-fu" type="date" style="${crmIn}" value="${o.next_followup||''}">`, true) + crmF('Follow-up note', `<input id="crm-p-funote" style="${crmIn}" value="${crmEsc(o.followup_note||'')}">`, true) +
+      `<div id="crm-p-lostbox" style="grid-column:1/-1">${crmF('Why we lost it', crmSel('crm-p-lost', ['Price','Timing / budget','Went with another contractor','Project cancelled','Not a fit for us','No response','Other',...(o.lost_reason&&!['Price','Timing / budget','Went with another contractor','Project cancelled','Not a fit for us','No response','Other'].includes(o.lost_reason)?[o.lost_reason]:[])], o.lost_reason, '—'))}</div>` +
+      crmF('Scope notes', `<textarea id="crm-p-scope" rows="4" style="${crmIn}">${crmEsc(o.scope||'')}</textarea>`) +
+      crmF('Who decides (e.g. board vote, superintendent)', `<input id="crm-p-dm" style="${crmIn}" value="${crmEsc(o.decision_maker||'')}">`, true) + crmF('Competing against', `<input id="crm-p-comp" style="${crmIn}" value="${crmEsc(o.competitors||'')}">`, true) +
+      crmF('Renews every year?', `<label style="display:flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" id="crm-p-renews" ${o.renews_yearly?'checked':''}> Yes, recurring work (maintenance etc.)</label>`, true) +
+      crmF('Renewal date', `<input id="crm-p-renew" type="date" style="${crmIn}" value="${o.renewal_date||''}">`, true))}
+    ${crmActions(`crmSaveOpp(${id?`'${id}'`:'null'})`, id?`<button class="btn-cancel" style="color:#b91c1c" onclick="crmDeleteOpp('${id}')">Delete</button>`:'')}
+    ${id?`<div style="margin-top:18px;border-top:1px solid var(--border);padding-top:12px">
+      ${crmH('Interactions about this', crmBtn('📝 Log',`crmLog('${o.org_id}','${id}')`,true))}${crmIntsHtml(ints)}
+      <div style="margin-top:14px">${crmH('Proposals, contracts and files', crmBtn('📎 Upload',`crmUpload('${o.org_id}','${id}')`))}${crmFilesHtml(files)}</div>
+      <div style="margin-top:14px">${crmH('Dates', crmBtn('+ Date',`crmEditDate('${o.org_id}','${id}')`))}${dates.map(d=>`<div style="font-size:13px;padding:4px 0">📅 <b>${crmFmt(d.on_date,true)}</b> · ${crmEsc(d.title)} <span style="color:var(--text-3)">${crmEsc(d.kind)}</span></div>`).join('')||'<div style="font-size:13px;color:var(--text-3)">e.g. the board meeting where this gets approved</div>'}</div>
+      <div style="font-size:11px;color:var(--text-3);margin-top:12px">Added ${crmFmt(o.created_at,true)}${crmWho(o.created_by)?' by '+crmEsc(crmWho(o.created_by)):o.created_by==='renewal'?' automatically as a renewal':o.created_by==='import'?' from the old pipeline':''}</div></div>`:''}`, true);
+  const st = document.getElementById('crm-p-status'), lost = ()=>document.getElementById('crm-p-lostbox').style.display = st.value==='Lost'?'':'none';
+  st.onchange = ()=>{ document.getElementById('crm-p-prob').value = crmStageProb(st.value); lost(); }; lost();
+}
+async function crmSaveOpp(id){
+  const org = id ? crmOrg(crmOpp(id).org_id) : crmOrgFromPicker('crm-p-org');
+  if(!org) return crmErr('Pick an organization from the list.');
+  const title = crmV('crm-p-title'); if(!title) return crmErr('Give it a name, like "Stadium turf replacement".');
+  const status = crmV('crm-p-status'), prev = id ? crmOpp(id) : null;
+  if(status==='Lost' && !crmV('crm-p-lost')) return crmErr('Pick why we lost it. It helps later.');
+  const num = k=>crmV(k)===''?null:Number(crmV(k));
+  const row = { title, status, probability:num('crm-p-prob'), value:num('crm-p-value'), source:crmV('crm-p-source')||null, est_start:crmV('crm-p-start')||null, est_end:crmV('crm-p-end')||null,
+    next_followup:crmV('crm-p-fu')||null, followup_note:crmV('crm-p-funote')||null, lost_reason:status==='Lost'?crmV('crm-p-lost'):null, scope:crmV('crm-p-scope')||null,
+    decision_maker:crmV('crm-p-dm')||null, competitors:crmV('crm-p-comp')||null, renews_yearly:document.getElementById('crm-p-renews').checked, renewal_date:crmV('crm-p-renew')||null, updated_at:new Date().toISOString() };
+  if(row.est_start && row.est_end && row.est_end < row.est_start) return crmErr('The end date is before the start date.');
+  if(status==='Won' && (!prev || prev.status!=='Won')) row.won_at = crmToday();
+  if(row.renews_yearly && !row.renewal_date) return crmErr('Add the renewal date, or uncheck "Renews every year".');
+  crmBusy();
+  try{ if(id) await sbFetch('PATCH',`/rest/v1/crm_opps?id=eq.${id}`, row); else await sbFetch('POST','/rest/v1/crm_opps',{ ...row, org_id:org.id, created_by:crmMe() }); await crmAfterSave(); }
+  catch(e){ crmErr('Could not save: '+e.message); }
+}
+async function crmDeleteOpp(id){ if(!confirm('Delete this opportunity? Its logged interactions stay on the organization. If it just fell through, set the status to Lost instead.')) return;
+  await sbFetch('DELETE',`/rest/v1/crm_opps?id=eq.${id}`); await crmAfterSave(); }
+
+function crmEditDate(orgId, oppId, id){
+  const d = id ? crm.dates.find(x=>x.id===id) : { org_id:orgId, opp_id:oppId||null, kind:'Board meeting' };
+  const opps = d.org_id ? crm.opps.filter(x=>x.org_id===d.org_id && (crmIsOpen(x)||x.id===d.opp_id)) : [];
+  crmModal(`<div class="sheet-title">${id?'Edit date':'Add an important date'}</div>
+    ${crmGrid((d.org_id?'':crmF('Organization', crmOrgPicker('crm-d-org'))) +
+      crmF('What', `<input id="crm-d-title" style="${crmIn}" value="${crmEsc(d.title||'')}" placeholder="e.g. Board meeting: turf contract vote">`) +
+      crmF('Kind', crmSel('crm-d-kind', CRM_DATE_KINDS, d.kind), true) + crmF('Date', `<input id="crm-d-date" type="date" style="${crmIn}" value="${d.on_date||''}">`, true) +
+      (d.org_id?crmF('Opportunity', crmSel('crm-d-opp', opps.map(x=>[x.id,x.title]), d.opp_id||'', 'None')):'') +
+      crmF('Notes', `<textarea id="crm-d-notes" rows="2" style="${crmIn}">${crmEsc(d.notes||'')}</textarea>`))}
+    ${crmActions(`crmSaveDate(${id?`'${id}'`:'null'},${d.org_id?`'${d.org_id}'`:'null'})`, id?`<button class="btn-cancel" style="color:#b91c1c" onclick="crmDeleteDate('${id}')">Delete</button>`:'')}`);
+}
+async function crmSaveDate(id, orgId){
+  const org = orgId ? crmOrg(orgId) : crmOrgFromPicker('crm-d-org'); if(!org) return crmErr('Pick an organization from the list.');
+  if(!crmV('crm-d-title') || !crmV('crm-d-date')) return crmErr('Add what it is and the date.');
+  const row = { title:crmV('crm-d-title'), kind:crmV('crm-d-kind'), on_date:crmV('crm-d-date'), opp_id:crmV('crm-d-opp')||null, notes:crmV('crm-d-notes')||null };
+  crmBusy();
+  try{ if(id) await sbFetch('PATCH',`/rest/v1/crm_dates?id=eq.${id}`, row); else await sbFetch('POST','/rest/v1/crm_dates',{ ...row, org_id:org.id, created_by:crmMe() }); await crmAfterSave(); }
+  catch(e){ crmErr('Could not save: '+e.message); }
+}
+async function crmDeleteDate(id){ if(!confirm('Delete this date?')) return; await sbFetch('DELETE',`/rest/v1/crm_dates?id=eq.${id}`); await crmAfterSave(); }
+async function crmDeleteInt(id){ if(!confirm('Delete this logged interaction?')) return; await sbFetch('DELETE',`/rest/v1/crm_interactions?id=eq.${id}`); await crmLoad(); crmRender(); const ov=document.getElementById('crm-overlay'); if(ov) ov.remove(); }
+
+function crmUpload(orgId, oppId){
+  const opps = crm.opps.filter(x=>x.org_id===orgId);
+  crmModal(`<div class="sheet-title">📎 Upload a file · ${crmEsc((crmOrg(orgId)||{}).name||'')}</div>
+    ${crmGrid(crmF('File', `<input id="crm-f-file" type="file" style="${crmIn}">`) + crmF('Kind', crmSel('crm-f-kind', ['Proposal','Contract','Scope / drawings','Board resolution','Other'], 'Proposal'), true) +
+      crmF('Opportunity', crmSel('crm-f-opp', opps.map(x=>[x.id,x.title]), oppId||'', 'None'), true))}
+    ${crmActions(`crmSaveUpload('${orgId}')`)}`);
+}
+async function crmSaveUpload(orgId){
+  const f = document.getElementById('crm-f-file').files[0]; if(!f) return crmErr('Choose a file.');
+  crmBusy();
+  try{
+    const path = `crm/${orgId}/${Date.now()}-${f.name.replace(/[^\w.\- ]+/g,'_')}`;
+    const up = await fetch(`${SUPABASE_URL}/storage/v1/object/${PM_BUCKET}/${encodeURI(path)}`, { method:'POST', headers:{ Authorization:`Bearer ${sbToken()}`, apikey:SUPABASE_KEY, 'Content-Type': f.type||'application/octet-stream', 'x-upsert':'true' }, body: await f.arrayBuffer() });
+    if(!up.ok) throw new Error(await up.text());
+    await sbFetch('POST','/rest/v1/crm_files',{ org_id:orgId, opp_id:crmV('crm-f-opp')||null, kind:crmV('crm-f-kind'), file_name:f.name, file_path:path, uploaded_by:crmMe() });
+    await crmAfterSave();
+  }catch(e){ crmErr('Upload failed: '+e.message); }
+}
+async function crmOpenFile(id){
+  const f = crm.files.find(x=>x.id===id); if(!f) return;
+  const w = window.open('', '_blank');
+  try{ const r = await fetch(`${SUPABASE_URL}/storage/v1/object/sign/${PM_BUCKET}/${encodeURI(f.file_path)}`, { method:'POST', headers:{ Authorization:`Bearer ${sbToken()}`, apikey:SUPABASE_KEY, 'Content-Type':'application/json' }, body: JSON.stringify({ expiresIn: 600 }) });
+    const d = await r.json(); if(!d.signedURL) throw new Error(d.message||'no link');
+    const url = `${SUPABASE_URL}/storage/v1${d.signedURL}`; if(w) w.location = url; else location.href = url;
+  }catch(e){ if(w) w.close(); alert('Could not open the file: '+e.message); }
+}
+async function crmDeleteFile(id){ const f = crm.files.find(x=>x.id===id); if(!f || !confirm(`Delete ${f.file_name}?`)) return;
+  try{ await fetch(`${SUPABASE_URL}/storage/v1/object/${PM_BUCKET}/${encodeURI(f.file_path)}`, { method:'DELETE', headers:{ Authorization:`Bearer ${sbToken()}`, apikey:SUPABASE_KEY } }); }catch(e){}
+  await sbFetch('DELETE',`/rest/v1/crm_files?id=eq.${id}`); await crmAfterSave(); }
+// =================== END PIPELINE ===================
+
 </script>
 </body>
 </html>

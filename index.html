@@ -547,7 +547,7 @@ const CRM_DATE_KINDS = ['Board meeting','Budget deadline','Bid due','Pre-bid mee
 const CRM_QUIET_DAYS = 60;     // an organization with open work and no logged interaction in this many days is "gone quiet"
 const CRM_RENEW_AHEAD = 60;    // a yearly renewal becomes a new Lead this many days before its renewal date
 const canPipeline = ()=>CRM_USERS.includes(((currentUser&&currentUser.email)||'').toLowerCase());
-let crm = { loaded:false, orgs:[], contacts:[], opps:[], ints:[], dates:[], files:[], sub:'board', orgId:null, q:'', type:'', calMonth:null, qb:{} };
+let crm = { showClosed:false, loaded:false, orgs:[], contacts:[], opps:[], ints:[], dates:[], files:[], sub:'board', orgId:null, q:'', type:'', calMonth:null, qb:{} };
 
 const crmEsc = v=>String(v??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 const crmToday = ()=>new Date().toLocaleDateString('en-CA');
@@ -636,9 +636,11 @@ function crmBoardHtml(){
       ${stat('Won '+yr,crmShort(sum(won)),`${won.length} won`,'#16a34a')}
       ${stat('Lost '+yr,String(lost.length),crmShort(sum(lost))+' in value','#b91c1c')}
     </div>
-    <style>.crm-board{display:grid;grid-template-columns:repeat(7,minmax(150px,1fr));gap:8px;align-items:start}
+    <div style="display:flex;justify-content:flex-end;margin-bottom:8px">
+      <label style="font-size:12px;color:var(--text-2);display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" ${crm.showClosed?'checked':''} onchange="crm.showClosed=this.checked;crmRender()"> Show won &amp; lost (${won.length+lost.length} this year)</label></div>
+    <style>.crm-board{display:grid;grid-template-columns:repeat(${crm.showClosed?7:5},minmax(150px,1fr));gap:8px;align-items:start}
       @media (max-width:1000px){.crm-board{grid-template-columns:repeat(2,minmax(0,1fr))}} @media (max-width:560px){.crm-board{grid-template-columns:1fr}}</style>
-    <div class="crm-board">${CRM_STAGES.map(s=>col(s[0])).join('')}</div>`;
+    <div class="crm-board">${CRM_STAGES.filter(s=>crm.showClosed || CRM_OPEN.includes(s[0])).map(s=>col(s[0])).join('')}</div>`;
 }
 function crmOppCard(o){
   const org = crmOrg(o.org_id)||{}, fu = o.next_followup, late = fu && fu < crmToday() && crmIsOpen(o);

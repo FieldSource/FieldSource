@@ -4427,6 +4427,280 @@ function pmToast(msg){
   document.body.appendChild(t); setTimeout(()=>t.remove(), 2600);
 }
 
+// ── Client page (client-facing project page at /portal/<name>) ──
+// Staff set it up here: logo (colors come from it), sign-in, renderings, documents and updates.
+// The client only sees items marked Published. Sign-in passwords are hashed on the server (client-portal function).
+let pmPortal = null;
+const pmPortalUrl = slug => `${location.origin}/portal/${slug}`;
+const pmPortalSlug = s => String(s||'').toLowerCase().replace(/&/g,' and ').replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,60);
+async function pmPortalFn(body){
+  if(typeof ensureFreshToken==='function') await ensureFreshToken();
+  const r = await fetch('/.netlify/functions/client-portal', { method:'POST', headers:{ 'Content-Type':'application/json', Authorization:'Bearer '+sbToken() }, body: JSON.stringify(body) });
+  const d = await r.json().catch(()=>({ error:`Server error (${r.status})` }));
+  if(!r.ok || d.error) throw new Error(d.error || `Server error (${r.status})`);
+  return d;
+}
+async function pmPortalPatch(table, id, patch){
+  if(typeof ensureFreshToken==='function') await ensureFreshToken();
+  const r = await fetch(`${SUPABASE_URL}/rest/v1/${table}?id=eq.${id}`, { method:'PATCH', headers:{ apikey:SUPABASE_KEY, Authorization:'Bearer '+sbToken(), 'Content-Type':'application/json', Prefer:'return=representation' }, body: JSON.stringify(patch) });
+  const t = await r.text(); if(!r.ok) throw new Error(t.slice(0,200));
+  return JSON.parse(t||'[]')[0];
+}
+async function pmPortalUpload(file, name){
+  if(typeof ensureFreshToken==='function') await ensureFreshToken();
+  const path = `portal/${pmPortal.portal.id}/${Date.now()}-${Math.random().toString(36).slice(2,6)}-${(name||file.name).replace(/[^\w.\-]+/g,'_')}`;
+  const up = await fetch(`${SUPABASE_URL}/storage/v1/object/${PM_BUCKET}/${encodeURI(path)}`, {
+    method:'POST', headers:{ Authorization:`Bearer ${sbToken()}`, apikey:SUPABASE_KEY, 'Content-Type': file.type||'application/octet-stream' }, body: await file.arrayBuffer() });
+  if(!up.ok) throw new Error(`${file.name}: ${up.status} ${(await up.text()).slice(0,150)}`);
+  return path;
+}
+async function pmPortalSigned(path, secs){
+  if(!path) return null;
+  const r = await fetch(`${SUPABASE_URL}/storage/v1/object/sign/${PM_BUCKET}/${encodeURI(path)}`, { method:'POST', headers:{ Authorization:`Bearer ${sbToken()}`, apikey:SUPABASE_KEY, 'Content-Type':'application/json' }, body: JSON.stringify({ expiresIn: secs||600 }) });
+  const d = await r.json().catch(()=>({})); return d.signedURL ? `${SUPABASE_URL}/storage/v1${d.signedURL}` : null;
+}
+// The logo's two main colors (school colors). Ignores white, near-white and transparent pixels.
+async function pmPortalLogoColors(file){
+  const url = URL.createObjectURL(file);
+  try{
+    const im = await new Promise((res,rej)=>{ const i=new Image(); i.onload=()=>res(i); i.onerror=()=>rej(new Error('Could not read that image')); i.src=url; });
+    const c = document.createElement('canvas'); c.width=c.height=96; const x = c.getContext('2d'); x.drawImage(im,0,0,96,96);
+    const px = x.getImageData(0,0,96,96).data, buckets = {};
+    for(let i=0;i<px.length;i+=4){
+      const r=px[i],g=px[i+1],b=px[i+2],a=px[i+3]; if(a<128) continue;
+      const mx=Math.max(r,g,b), mn=Math.min(r,g,b); if(mn>215) continue;            // white / background
+      if(mx-mn<28 && mx>90) continue;                                                  // gray anti-aliasing
+      const k=[r,g,b].map(v=>Math.floor(v/24)).join(','); const B = buckets[k] || (buckets[k]={n:0,r:0,g:0,b:0});
+      B.n++; B.r+=r; B.g+=g; B.b+=b;
+    }
+    const list = Object.values(buckets).map(B=>({ n:B.n, rgb:[B.r/B.n,B.g/B.n,B.b/B.n] })).sort((a,b)=>b.n-a.n);
+    const hex = a=>'#'+a.map(v=>Math.round(v).toString(16).padStart(2,'0')).join('');
+    const hue = ([r,g,b])=>{ const mx=Math.max(r,g,b), mn=Math.min(r,g,b), d=mx-mn; if(!d) return -1; let h = mx===r?((g-b)/d)%6 : mx===g?(b-r)/d+2 : (r-g)/d+4; return (h*60+360)%360; };
+    const sat = ([r,g,b])=>{ const mx=Math.max(r,g,b), mn=Math.min(r,g,b); return mx ? (mx-mn)/mx : 0; };
+    const far = (a,b)=>{ const ha=hue(a), hb=hue(b); if(ha<0||hb<0||sat(a)<.25||sat(b)<.25) return Math.abs(Math.max(...a)-Math.max(...b))>90; const d=Math.abs(ha-hb); return Math.min(d,360-d)>35; };
+    const colorful = list.filter(c=>sat(c.rgb)>.3);
+    const primary = (colorful[0]||list[0]||{}).rgb;
+    if(!primary) return null;
+    const second = list.find(c=>c.rgb!==primary && far(c.rgb, primary) && c.n > (list[0].n*0.04));
+    return { primary: hex(primary), secondary: second ? hex(second.rgb) : (Math.max(...primary)>120 ? '#1a1a1a' : '#c8a23c') };
+  } finally { URL.revokeObjectURL(url); }
+}
+
+async function pmOpenPortal(projectId){
+  pmModal('<div style="padding:30px;text-align:center;color:var(--text-2)">Loading client page…</div>', 780);
+  try{
+    const rows = await sbFetch('GET', `/rest/v1/client_portals?project_id=eq.${projectId}&select=*`);
+    const portal = rows && rows[0];
+    if(!portal){ pmPortal = { projectId }; return pmPortalSetup(); }
+    const items = await sbFetch('GET', `/rest/v1/client_portal_items?portal_id=eq.${portal.id}&select=*&order=sort.asc,created_at.asc`) || [];
+    pmPortal = { projectId, portal, items, logoUrl: await pmPortalSigned(portal.logo_path, 3600), thumbs:{} };
+    pmPortalRender();
+    pmPortalThumbs();
+  }catch(e){ pmModal(`<div style="padding:20px;color:#b91c1c">Couldn’t open the client page: ${pmEsc(e.message)}</div>`, 560); }
+}
+function pmPortalSetup(){
+  const p = pmProject(pmPortal.projectId) || {};
+  pmModal(`<div class="sheet-title">🌐 Set up a client page</div>
+    <div style="font-size:13px;color:var(--text-2);margin:-4px 0 14px">A private page for ${pmEsc(p.client||'the client')} with the renderings, documents and updates you choose. They sign in with a username and password you set. Nothing shows until you publish it.</div>
+    <div class="pm-lbl">School / client name (shown on the page)</div><input id="pps-org" class="pm-in" value="${pmEsc(p.client||'')}" style="margin-bottom:10px">
+    <div class="pm-lbl">Project title</div><input id="pps-title" class="pm-in" value="${pmEsc(p.name||'')}" style="margin-bottom:10px">
+    <div class="pm-lbl">Page address</div>
+    <div style="display:flex;align-items:center;gap:4px;margin-bottom:4px"><span style="font-size:13px;color:var(--text-2);white-space:nowrap">${pmEsc(location.host)}/portal/</span><input id="pps-slug" class="pm-in" value="${pmEsc(pmPortalSlug(p.client||p.name))}"></div>
+    <div style="font-size:11px;color:var(--text-3);margin-bottom:14px">Lowercase letters, numbers and dashes.</div>
+    <div id="pps-err" style="color:#b91c1c;font-size:13px;margin-bottom:8px"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end"><button class="pm-btn" onclick="document.getElementById('pm-overlay').remove()">Cancel</button><button class="pm-btn primary" id="pps-btn" onclick="pmPortalCreate()">Create client page</button></div>`, 560);
+}
+async function pmPortalCreate(){
+  const g = id=>document.getElementById(id).value.trim(), err = document.getElementById('pps-err');
+  const slug = pmPortalSlug(g('pps-slug'));
+  if(slug.length<3){ err.textContent='The page address needs at least 3 letters or numbers.'; return; }
+  document.getElementById('pps-btn').disabled = true;
+  try{
+    const me = currentUser && currentUser.email || '';
+    const r = await sbFetch('POST','/rest/v1/client_portals', { project_id:pmPortal.projectId, slug, enabled:false, org_name:g('pps-org'), title:g('pps-title'),
+      contact_name:(typeof USER_DISPLAY_NAMES!=='undefined' && USER_DISPLAY_NAMES[me]) || '', contact_email:me, show_timeline:true, created_by:me });
+    pmOpenPortal(pmPortal.projectId);
+  }catch(e){
+    err.textContent = /duplicate|unique|23505/i.test(e.message) ? 'That page address is already used. Try another.' : 'Couldn’t create it: '+e.message.slice(0,160);
+    document.getElementById('pps-btn').disabled = false;
+  }
+}
+function pmPortalRender(){
+  const P = pmPortal.portal, items = pmPortal.items, c = P.colors||{}, url = pmPortalUrl(P.slug);
+  const kinds = { rendering:'🖼 Renderings', document:'📄 Documents', update:'📝 Updates' };
+  const pub = items.filter(i=>i.published).length;
+  const row = i => `<div class="pm-row" style="align-items:flex-start;padding:8px 4px">
+      ${i.kind==='rendering' ? `<div style="width:64px;height:48px;border-radius:6px;background:var(--surface) center/cover no-repeat;flex:none;${pmPortal.thumbs[i.id]?`background-image:url('${pmPortal.thumbs[i.id]}')`:''}" data-thumb="${i.id}"></div>` : ''}
+      <div style="flex:1;min-width:0">
+        <input class="pm-in" value="${pmEsc(i.title||'')}" placeholder="${i.kind==='update'?'Headline':'Title'}" onchange="pmPortalItem('${i.id}',{title:this.value})" style="font-weight:600;margin-bottom:4px">
+        ${i.kind==='update'
+          ? `<textarea class="pm-in" rows="3" placeholder="What's new" onchange="pmPortalItem('${i.id}',{body:this.value})">${pmEsc(i.body||'')}</textarea>
+             <input type="date" class="pm-in" style="width:160px;margin-top:4px" value="${i.item_date||''}" onchange="pmPortalItem('${i.id}',{item_date:this.value||null})">`
+          : `<input class="pm-in" value="${pmEsc(i.body||'')}" placeholder="Caption (optional)" onchange="pmPortalItem('${i.id}',{body:this.value})">
+             <div style="font-size:11px;color:var(--text-3);margin-top:3px">${pmEsc(i.file_name||'')}${i.size_bytes?' · '+(i.size_bytes>1048576?(i.size_bytes/1048576).toFixed(1)+' MB':Math.round(i.size_bytes/1024)+' KB'):''}</div>`}
+      </div>
+      <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-end;flex:none">
+        <label style="display:flex;gap:5px;align-items:center;font-size:12px;font-weight:600;cursor:pointer;color:${i.published?'var(--green)':'var(--text-3)'}"><input type="checkbox" ${i.published?'checked':''} onchange="pmPortalItem('${i.id}',{published:this.checked},true)">${i.published?'Published':'Hidden'}</label>
+        <div><button class="pm-ic" title="Move up" onclick="pmPortalMove('${i.id}',-1)">▲</button><button class="pm-ic" title="Move down" onclick="pmPortalMove('${i.id}',1)">▼</button><button class="pm-ic" title="Delete" onclick="pmPortalDelete('${i.id}')">🗑</button></div>
+      </div></div>`;
+  pmModal(`<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap">
+      <div><div class="sheet-title" style="margin:0">🌐 Client page</div>
+        <div style="font-size:13px;margin-top:2px"><a href="${url}" target="_blank" rel="noopener" style="color:var(--text-2)">${pmEsc(url.replace(/^https?:\/\//,''))}</a> <button class="pm-ic" title="Copy link" onclick="navigator.clipboard.writeText('${url}');pmToast('Link copied')">⧉</button></div></div>
+      <div style="display:flex;gap:6px;align-items:center">
+        <span class="pm-chip" style="${P.enabled?'background:#dcfce7;color:#166534':'background:#fef3c7;color:#92400e'};font-weight:700">${P.enabled?'● Live':'○ Off'}</span>
+        <button class="pm-btn" onclick="pmPortalPreview()">👁 Preview</button>
+        <button class="pm-btn" onclick="document.getElementById('pm-overlay').remove()">✕</button></div>
+    </div>
+
+    <div class="pm-card" style="margin-top:14px">
+      <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center">
+        <div style="width:92px;height:92px;border-radius:50%;background:#fff;border:1px solid var(--border);display:grid;place-items:center;padding:10px;flex:none;box-shadow:0 0 0 5px ${pmEsc(c.primary||'#1f4e8c')}">
+          ${pmPortal.logoUrl?`<img src="${pmPortal.logoUrl}" style="max-width:100%;max-height:100%;object-fit:contain">`:`<span style="font-size:11px;color:var(--text-3);text-align:center">No logo yet</span>`}</div>
+        <div style="flex:1;min-width:220px">
+          <div class="pm-lbl">Logo</div>
+          <label class="pm-btn" style="display:inline-block">⬆ ${P.logo_path?'Replace logo':'Upload logo'}<input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" style="display:none" onchange="pmPortalLogo(this.files[0])"></label>
+          <span id="ppl-status" style="font-size:12px;color:var(--text-2);margin-left:6px">A PNG with a clear background works best. The page colors come from it.</span>
+          <div style="display:flex;gap:14px;margin-top:10px;align-items:center;flex-wrap:wrap">
+            <label style="display:flex;gap:6px;align-items:center;font-size:12px">Main color <input type="color" value="${pmEsc(c.primary||'#1f4e8c')}" onchange="pmPortalSave({colors:{...pmPortal.portal.colors,primary:this.value}},true)"></label>
+            <label style="display:flex;gap:6px;align-items:center;font-size:12px">Accent color <input type="color" value="${pmEsc(c.secondary||'#c8a23c')}" onchange="pmPortalSave({colors:{...pmPortal.portal.colors,secondary:this.value}},true)"></label>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="pm-card" style="margin-top:10px;display:grid;grid-template-columns:1fr 1fr;gap:10px">
+      <div><div class="pm-lbl">School / client name</div><input class="pm-in" value="${pmEsc(P.org_name||'')}" onchange="pmPortalSave({org_name:this.value})"></div>
+      <div><div class="pm-lbl">Project title</div><input class="pm-in" value="${pmEsc(P.title||'')}" onchange="pmPortalSave({title:this.value})"></div>
+      <div style="grid-column:1/-1"><div class="pm-lbl">Welcome message (under the title)</div><textarea class="pm-in" rows="2" placeholder="e.g. Thanks for partnering with us on the new stadium. Here you'll find the latest renderings, documents and progress." onchange="pmPortalSave({welcome:this.value})">${pmEsc(P.welcome||'')}</textarea></div>
+      <div><div class="pm-lbl">Contact name</div><input class="pm-in" value="${pmEsc(P.contact_name||'')}" onchange="pmPortalSave({contact_name:this.value})"></div>
+      <div><div class="pm-lbl">Contact email</div><input class="pm-in" value="${pmEsc(P.contact_email||'')}" onchange="pmPortalSave({contact_email:this.value})"></div>
+      <div><div class="pm-lbl">Contact phone</div><input class="pm-in" value="${pmEsc(P.contact_phone||'')}" onchange="pmPortalSave({contact_phone:this.value})"></div>
+      <label style="display:flex;gap:6px;align-items:center;font-size:13px;align-self:end;padding-bottom:6px"><input type="checkbox" ${P.show_timeline?'checked':''} onchange="pmPortalSave({show_timeline:this.checked})"> Show the phase schedule (names, dates, % done)</label>
+    </div>
+
+    <div class="pm-card" style="margin-top:10px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        <div><div class="pm-lbl" style="margin:0">Client sign-in</div>
+          <div style="font-size:13px;margin-top:2px">${P.username?`Username <b>${pmEsc(P.username)}</b> · password set${P.last_login_at?` · last signed in ${pmEsc(new Date(P.last_login_at).toLocaleDateString())}`:' · hasn’t signed in yet'}`:'<span style="color:#b45309">Not set yet: the client can’t sign in until you set it.</span>'}</div></div>
+        <button class="pm-btn" onclick="document.getElementById('ppl-login').style.display='grid'">${P.username?'Change sign-in':'Set sign-in'}</button>
+      </div>
+      <div id="ppl-login" style="display:none;grid-template-columns:1fr 1fr auto;gap:8px;margin-top:10px;align-items:end">
+        <div><div class="pm-lbl">Username</div><input id="ppl-user" class="pm-in" value="${pmEsc(P.username||pmPortalSlug(P.org_name).split('-').slice(0,2).join(''))}"></div>
+        <div><div class="pm-lbl">Password <a style="cursor:pointer;color:var(--blue,#2563eb);text-transform:none;letter-spacing:0" onclick="document.getElementById('ppl-pass').value=pmPortalPw()">make one</a></div><input id="ppl-pass" class="pm-in" value="${pmPortalPw()}"></div>
+        <button class="pm-btn primary" onclick="pmPortalSetLogin(this)">Save sign-in</button>
+        <div style="grid-column:1/-1;font-size:11px;color:var(--text-3)">The password is stored scrambled, so copy it now. Changing it signs out anyone using the old one.</div>
+      </div>
+    </div>
+
+    <div class="pm-card" style="margin-top:10px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+        <div class="pm-lbl" style="margin:0">What the client sees <span style="text-transform:none;letter-spacing:0;font-weight:400">· ${pub} of ${items.length} published</span></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <label class="pm-btn">⬆ Renderings<input type="file" multiple accept="image/*" style="display:none" onchange="pmPortalAddFiles(this.files,'rendering')"></label>
+          <label class="pm-btn">⬆ Documents<input type="file" multiple style="display:none" onchange="pmPortalAddFiles(this.files,'document')"></label>
+          <button class="pm-btn" onclick="pmPortalAddUpdate()">＋ Update</button>
+        </div>
+      </div>
+      <div id="ppl-up" style="font-size:12px;color:var(--text-2)"></div>
+      ${['rendering','document','update'].map(k=>{ const l = items.filter(i=>i.kind===k); return l.length?`<div style="font-size:12px;font-weight:700;margin:12px 0 2px;color:var(--text-2)">${kinds[k]}</div>${l.map(row).join('')}`:''; }).join('')}
+      ${!items.length?'<div style="font-size:13px;color:var(--text-3);padding:14px 0;text-align:center">Nothing added yet. Upload renderings or documents, or post an update. New items start hidden; check Published when they’re ready.</div>':''}
+    </div>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:14px;flex-wrap:wrap">
+      <button class="pm-btn" onclick="pmPortalCopyLogin()">⧉ Copy link + sign-in for the client</button>
+      <button class="pm-btn ${P.enabled?'':'primary'}" onclick="pmPortalToggle()">${P.enabled?'Turn page off':'Turn page on'}</button>
+    </div>`, 780);
+}
+function pmPortalPw(){ const w='abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789', a=new Uint32Array(12); crypto.getRandomValues(a); return [...a].map(n=>w[n%w.length]).join('').replace(/(.{4})(.{4})(.{4})/,'$1-$2-$3'); }
+async function pmPortalThumbs(){
+  const need = pmPortal.items.filter(i=>i.kind==='rendering' && i.file_path && !pmPortal.thumbs[i.id]);
+  await Promise.all(need.map(async i=>{ pmPortal.thumbs[i.id] = await pmPortalSigned(i.file_path, 3600); const el = document.querySelector(`[data-thumb="${i.id}"]`); if(el && pmPortal.thumbs[i.id]) el.style.backgroundImage = `url('${pmPortal.thumbs[i.id]}')`; }));
+}
+async function pmPortalSave(patch, rerender){
+  try{ pmPortal.portal = await pmPortalPatch('client_portals', pmPortal.portal.id, { ...patch, updated_at:new Date().toISOString() }) || { ...pmPortal.portal, ...patch }; if(rerender) pmPortalRender(); }
+  catch(e){ alert('Couldn’t save: '+e.message); }
+}
+async function pmPortalLogo(file){
+  if(!file) return; const st = document.getElementById('ppl-status'); st.textContent = 'Uploading…';
+  try{
+    const colors = await pmPortalLogoColors(file).catch(()=>null);
+    const path = await pmPortalUpload(file, 'logo-'+file.name);
+    const old = pmPortal.portal.logo_path;
+    await pmPortalSave({ logo_path:path, ...(colors?{ colors }:{}) });
+    if(old) fetch(`${SUPABASE_URL}/storage/v1/object/${PM_BUCKET}/${encodeURI(old)}`, { method:'DELETE', headers:{ Authorization:`Bearer ${sbToken()}`, apikey:SUPABASE_KEY } }).catch(()=>{});
+    pmPortal.logoUrl = await pmPortalSigned(path, 3600);
+    pmPortalRender(); pmPortalThumbs(); if(colors) pmToast('Logo saved · colors picked from it (change them below if needed)');
+  }catch(e){ st.textContent = 'Upload failed: '+e.message; st.style.color='#b91c1c'; }
+}
+async function pmPortalAddFiles(files, kind){
+  files = [...(files||[])]; if(!files.length) return;
+  const st = document.getElementById('ppl-up'), me = currentUser && currentUser.email || '';
+  let sort = Math.max(0, ...pmPortal.items.map(i=>i.sort||0));
+  try{
+    for(const [n,f] of files.entries()){
+      st.textContent = `Uploading ${n+1} of ${files.length}: ${f.name}…`;
+      const path = await pmPortalUpload(f);
+      const r = await sbFetch('POST','/rest/v1/client_portal_items', { portal_id:pmPortal.portal.id, kind, title:f.name.replace(/\.[^.]+$/,'').replace(/[_-]+/g,' '), file_path:path, file_name:f.name, mime:f.type||null, size_bytes:f.size, published:false, sort:++sort, created_by:me });
+      pmPortal.items.push(r[0]);
+    }
+    pmPortalRender(); pmPortalThumbs(); pmToast(`${files.length} added · check Published to show ${files.length>1?'them':'it'} to the client`);
+  }catch(e){ st.textContent = 'Upload failed: '+e.message; st.style.color='#b91c1c'; }
+}
+async function pmPortalAddUpdate(){
+  try{
+    const r = await sbFetch('POST','/rest/v1/client_portal_items', { portal_id:pmPortal.portal.id, kind:'update', title:'', body:'', item_date:pmToday(), published:false, sort:Math.max(0,...pmPortal.items.map(i=>i.sort||0))+1, created_by:(currentUser&&currentUser.email)||'' });
+    pmPortal.items.push(r[0]); pmPortalRender(); pmPortalThumbs();
+  }catch(e){ alert('Couldn’t add the update: '+e.message); }
+}
+async function pmPortalItem(id, patch, rerender){
+  try{ const r = await pmPortalPatch('client_portal_items', id, patch); const i = pmPortal.items.findIndex(x=>x.id===id); if(i>-1) pmPortal.items[i] = r || { ...pmPortal.items[i], ...patch }; if(rerender){ pmPortalRender(); pmPortalThumbs(); } }
+  catch(e){ alert('Couldn’t save: '+e.message); }
+}
+async function pmPortalMove(id, dir){
+  const it = pmPortal.items.find(x=>x.id===id), same = pmPortal.items.filter(x=>x.kind===it.kind), at = same.indexOf(it), other = same[at+dir];
+  if(!other) return;
+  same.splice(at,1); same.splice(at+dir,0,it);
+  await Promise.all(same.map((x,n)=>x.sort!==n+1 ? pmPortalItem(x.id,{sort:n+1}) : null));
+  pmPortal.items.sort((a,b)=>(a.sort||0)-(b.sort||0)); pmPortalRender(); pmPortalThumbs();
+}
+async function pmPortalDelete(id){
+  const it = pmPortal.items.find(x=>x.id===id); if(!it || !confirm(`Delete “${it.title||it.file_name||'this update'}” from the client page?`)) return;
+  try{
+    await sbFetch('DELETE', `/rest/v1/client_portal_items?id=eq.${id}`);
+    if(it.file_path) fetch(`${SUPABASE_URL}/storage/v1/object/${PM_BUCKET}/${encodeURI(it.file_path)}`, { method:'DELETE', headers:{ Authorization:`Bearer ${sbToken()}`, apikey:SUPABASE_KEY } }).catch(()=>{});
+    pmPortal.items = pmPortal.items.filter(x=>x.id!==id); pmPortalRender(); pmPortalThumbs();
+  }catch(e){ alert('Couldn’t delete: '+e.message); }
+}
+async function pmPortalSetLogin(btn){
+  const user = document.getElementById('ppl-user').value.trim(), pass = document.getElementById('ppl-pass').value;
+  btn.disabled = true;
+  try{
+    await pmPortalFn({ action:'set_login', portal_id:pmPortal.portal.id, username:user, password:pass });
+    pmPortal.portal.username = user; pmPortal.lastPw = pass;
+    pmPortalRender(); pmToast('Sign-in saved');
+  }catch(e){ alert(e.message); btn.disabled = false; }
+}
+async function pmPortalToggle(){
+  const P = pmPortal.portal;
+  if(!P.enabled){
+    if(!P.username){ alert('Set the client sign-in first.'); return; }
+    if(!pmPortal.items.some(i=>i.published) && !confirm('Nothing is published yet, so the client will see an empty page. Turn it on anyway?')) return;
+  }
+  await pmPortalSave({ enabled:!P.enabled }, true);
+  pmToast(pmPortal.portal.enabled ? 'Client page is live' : 'Client page turned off: the client can’t sign in');
+}
+async function pmPortalPreview(){
+  const w = window.open('', '_blank');
+  try{ const r = await pmPortalFn({ action:'preview', portal_id:pmPortal.portal.id }); w.location = `${pmPortalUrl(pmPortal.portal.slug)}?preview=${encodeURIComponent(r.token)}`; }
+  catch(e){ w && w.close(); alert('Couldn’t open the preview: '+e.message); }
+}
+function pmPortalCopyLogin(){
+  const P = pmPortal.portal;
+  if(!P.username){ alert('Set the client sign-in first.'); return; }
+  const txt = `${P.title||'Project'} – project page\n${pmPortalUrl(P.slug)}\nUsername: ${P.username}\nPassword: ${pmPortal.lastPw || '(the password you set)'}`;
+  navigator.clipboard.writeText(txt).then(()=>pmToast(pmPortal.lastPw?'Copied link, username and password':'Copied link and username (the password isn’t stored, so add it yourself)'));
+}
+
 // ── templates ──
 // Turn a template tree into new item rows (with client-side ids so parents link in one insert).
 function pmTemplateRows(tree, projectId, opts){
@@ -6191,6 +6465,7 @@ function pmWorkspaceHtml(p){
         ${(p.tags||[]).length?`<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px">${p.tags.map(t=>`<span class="pm-chip" style="background:var(--bg);border:1px solid var(--border);color:var(--text-2)">${pmEsc(t)}</span>`).join('')}</div>`:''}</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
         <button class="pm-btn" onclick="pmClientUpdate('${p.id}')">✉ Client update</button>
+        <button class="pm-btn" onclick="pmOpenPortal('${p.id}')" title="The client's private project page">🌐 Client page</button>
         <button class="pm-btn" onclick="pmWeatherDay('${p.id}')" title="Push everything not done back one work day">🌧 Weather day</button>
         <button class="pm-btn" onclick="pmEditProject('${p.id}')">Edit</button>
       </div>

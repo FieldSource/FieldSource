@@ -95,16 +95,29 @@ section{padding:46px 0 10px}
 .shot:hover img{transform:scale(1.035)}
 .shot .cap{position:absolute;left:0;right:0;bottom:0;padding:26px 14px 11px;background:linear-gradient(180deg,transparent,rgba(0,0,0,.7));color:#fff;text-align:left;font-weight:600;font-size:15px}
 
-.phases{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
-.phase{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:16px 16px 14px;position:relative}
-.phase .n{font:800 13px "Barlow Condensed";letter-spacing:.12em;color:var(--text-2);text-transform:uppercase}
-.phase h3{margin:2px 0 4px;font-size:22px;line-height:1.1}
-.phase .when{font-size:13px;color:var(--text-2);min-height:20px}
-.meter{height:7px;border-radius:9px;background:var(--line);overflow:hidden;margin:12px 0 8px}
-.meter i{display:block;height:100%;background:var(--p);border-radius:9px}
-.pill{display:inline-block;font-size:12px;font-weight:600;padding:3px 9px;border-radius:20px;background:var(--line);color:var(--text-2)}
-.pill.on{background:var(--p-tint);color:var(--p)}
-.pill.done{background:var(--p);color:var(--p-ink)}
+.steps{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:26px 18px 22px}
+.step{position:relative;text-align:center;padding:0 8px}
+.step::before{content:"";position:absolute;top:17px;left:-50%;right:50%;height:4px;background:var(--line)}
+.step:first-child::before{display:none}
+.step.done::before,.step.current::before{background:var(--p)}
+.dot{position:relative;z-index:1;width:38px;height:38px;border-radius:50%;margin:0 auto 10px;display:grid;place-items:center;background:#fff;border:3px solid var(--line);color:var(--text-2);font:800 16px "Barlow Condensed"}
+.step.done .dot{background:var(--p);border-color:var(--p);color:var(--p-ink)}
+.step.current .dot{border-color:var(--p);color:var(--p);box-shadow:0 0 0 6px var(--p-tint)}
+.step h3{margin:0;font-size:19px;line-height:1.15}
+.step.upcoming h3{color:var(--text-2)}
+.step .when{font-size:13px;color:var(--text-2);margin-top:2px}
+.here{display:inline-block;margin-top:7px;background:var(--s);color:var(--s-ink);font:700 12px "Barlow Condensed";letter-spacing:.12em;text-transform:uppercase;padding:3px 8px;border-radius:4px}
+.thread{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:16px;display:flex;flex-direction:column;gap:10px;max-height:460px;overflow-y:auto}
+.msg{max-width:78%;padding:10px 14px;border-radius:14px;white-space:pre-wrap;overflow-wrap:anywhere}
+.msg.me{align-self:flex-end;background:var(--p);color:var(--p-ink);border-bottom-right-radius:4px}
+.msg.fs{align-self:flex-start;background:var(--bg);border:1px solid var(--line);border-bottom-left-radius:4px}
+.msg .by{font-size:12px;opacity:.75;margin-bottom:2px;font-weight:600}
+.compose{margin-top:12px;display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.compose textarea{grid-column:1/-1;width:100%;font:inherit;padding:12px 14px;border:1.5px solid var(--line);border-radius:10px;min-height:96px;resize:vertical;outline:none}
+.compose textarea:focus{border-color:var(--p)}
+.compose input{margin:0}
+.compose .row{grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.compose .note{font-size:13px;color:var(--text-2)}
 
 .two{display:grid;grid-template-columns:1.25fr 1fr;gap:28px;align-items:start}
 .update{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--p);border-radius:var(--radius);padding:16px 18px;margin-bottom:12px}
@@ -146,6 +159,13 @@ footer b{color:var(--text)}
   .logo-disc{width:130px;height:130px;padding:18px}
   .brand-side h1{font-size:34px;margin-top:20px}
   .two{grid-template-columns:1fr}
+  .steps{grid-auto-flow:row;grid-auto-columns:auto;padding:18px}
+  .step{display:grid;grid-template-columns:38px 1fr;column-gap:14px;text-align:left;padding:0 0 18px}
+  .step:last-child{padding-bottom:0}
+  .step::before{top:-18px;bottom:auto;left:17px;right:auto;width:4px;height:calc(18px + 10px)}
+  .step .dot{margin:0;grid-row:span 3}
+  .msg{max-width:92%}
+  .compose{grid-template-columns:1fr}
   .topbar nav a{display:none}
   .gallery{grid-template-columns:1fr 1fr}
   .shot,.shot:first-child,.gallery.n2 .shot{grid-column:span 1;grid-row:auto;aspect-ratio:4/3}
@@ -264,8 +284,8 @@ function render(d){
   document.title = (P.title || 'Project') + ' · ' + (P.org_name || 'Project Page');
   shots = d.renderings.filter(r => r.url);
   const hero = shots[0];
-  const has = { r: shots.length, t: d.timeline.length, u: d.updates.length, d: d.documents.length };
-  const nav = [has.r && ['renderings','Renderings'], has.t && ['schedule','Schedule'], (has.u||has.d) && ['updates', has.u ? 'Updates' : 'Documents'], has.u && has.d && ['documents','Documents'], ['contact','Contact']].filter(Boolean);
+  const has = { r: shots.length, t: d.progress.length, u: d.updates.length, d: d.documents.length };
+  const nav = [has.r && ['renderings','Renderings'], has.t && ['progress','Progress'], (has.u||has.d) && ['updates', has.u ? 'Updates' : 'Documents'], has.u && has.d && ['documents','Documents'], ['messages','Messages']].filter(Boolean);
   $('page').innerHTML = `
     ${d.preview ? `<div class="preview-bar"><b>Preview</b> — this is what the client sees. Only published items appear.</div>` : ''}
     <header class="topbar"><div class="in">
@@ -286,13 +306,13 @@ function render(d){
         <div class="sec-head"><h2>Renderings</h2><span class="bar"></span><span class="count">${shots.length} image${shots.length>1?'s':''}</span></div>
         <div class="gallery n${Math.min(shots.length,3)}">${shots.map((s,i) => `<button class="shot" data-i="${i}"><img loading="lazy" src="${esc(s.url)}" alt="${esc(s.title||'Rendering')}">${s.title ? `<span class="cap">${esc(s.title)}</span>` : ''}</button>`).join('')}</div>
       </section>` : ''}
-      ${has.t ? `<section id="schedule">
-        <div class="sec-head"><h2>Schedule</h2><span class="bar"></span></div>
-        <div class="phases">${d.timeline.map((ph,i) => `<div class="phase">
-          <div class="n">Phase ${i+1}</div><h3>${esc(ph.title)}</h3>
-          <div class="when">${ph.start || ph.end ? esc([fmtDate(ph.start), fmtDate(ph.end)].filter(Boolean).join(' – ')) : ''}</div>
-          <div class="meter"><i style="width:${ph.pct}%"></i></div>
-          <span class="pill ${ph.status==='Complete'?'done':ph.status==='In progress'?'on':''}">${ph.status}${ph.status==='In progress' && ph.pct ? ' · ' + ph.pct + '%' : ''}</span>
+      ${has.t ? `<section id="progress">
+        <div class="sec-head"><h2>Progress</h2><span class="bar"></span></div>
+        <div class="steps">${d.progress.map((st,i) => `<div class="step ${esc(st.status)}">
+          <div class="dot">${st.status==='done' ? '✓' : i+1}</div>
+          <h3>${esc(st.title)}</h3>
+          ${st.when ? `<div class="when">${esc(st.when)}</div>` : ''}
+          ${st.status==='current' ? `<div><span class="here">We’re here</span></div>` : ''}
         </div>`).join('')}</div>
       </section>` : ''}
       ${(has.u || has.d) ? `<section id="updates"><div class="${has.u && has.d ? 'two' : ''}">
@@ -309,6 +329,17 @@ function render(d){
         </div>` : ''}
       </div></section>` : ''}
       ${!has.r && !has.t && !has.u && !has.d ? `<section><div class="empty">Nothing has been posted yet. Check back soon.</div></section>` : ''}
+      <section id="messages">
+        <div class="sec-head"><h2>Messages</h2><span class="bar"></span></div>
+        <div class="thread" id="thread">${threadHtml(d.messages)}</div>
+        <form class="compose" id="compose">
+          <textarea id="m-body" placeholder="Send Field Source a question or note…" maxlength="5000"></textarea>
+          <input id="m-name" placeholder="Your name" maxlength="80" autocomplete="name">
+          <input id="m-email" type="email" placeholder="Your email (optional, so we can reply by email)" maxlength="120" autocomplete="email">
+          <div class="row"><span class="note" id="m-note">${d.preview ? 'Preview: messages can’t be sent from here.' : 'Your message goes straight to the Field Source team.'}</span>
+          <button class="btn" id="m-btn" type="submit"${d.preview ? ' disabled' : ''}>Send message</button></div>
+        </form>
+      </section>
       <div class="contact" id="contact">
         <h2>Questions?</h2>
         <div><div class="who">${esc(P.contact.name || 'Field Source')}</div>
@@ -318,10 +349,34 @@ function render(d){
     <footer>Prepared for ${esc(P.org_name)} by <b>Field Source</b></footer>`;
   $('page').querySelectorAll('.shot').forEach(b => b.onclick = () => openLb(+b.dataset.i));
   const so = $('signout'); if(so) so.onclick = () => { store.set(null); showLogin(); };
+  const me = who.get(); $('m-name').value = me.name || ''; $('m-email').value = me.email || '';
+  const th = $('thread'); th.scrollTop = th.scrollHeight;
+  $('compose').addEventListener('submit', sendMsg);
   show('page');
 }
+function threadHtml(list){
+  if(!list.length) return `<div style="color:var(--text-2);text-align:center;padding:14px 0">No messages yet. Questions about the project? Send us a note below.</div>`;
+  return list.map(m => `<div class="msg ${m.from_client ? 'me' : 'fs'}"><div class="by">${esc(m.name || (m.from_client ? 'You' : 'Field Source'))}${m.from_client ? '' : ' · Field Source'} · ${esc(fmtWhen(m.at))}</div>${esc(m.body)}</div>`).join('');
+}
+const fmtWhen = t => { const x = new Date(t); return isNaN(x) ? '' : x.toLocaleString('en-US', {month:'short', day:'numeric', hour:'numeric', minute:'2-digit'}); };
+const who = { get(){ try{ return JSON.parse(localStorage.getItem('fs-portal-who') || '{}'); }catch(e){ return {}; } }, set(v){ try{ localStorage.setItem('fs-portal-who', JSON.stringify(v)); }catch(e){} } };
+let curToken = null, curMsgs = [];
+async function sendMsg(ev){
+  ev.preventDefault();
+  const body = $('m-body').value.trim(), name = $('m-name').value.trim(), email = $('m-email').value.trim(), note = $('m-note'), btn = $('m-btn');
+  note.style.color = '';
+  if(!body){ $('m-body').focus(); return; }
+  if(!name){ note.textContent = 'Please add your name so we know who it’s from.'; note.style.color = '#9b1c1c'; $('m-name').focus(); return; }
+  btn.disabled = true; btn.textContent = 'Sending…';
+  try{
+    const r = await call({ action:'send_message', token: curToken, name, email, body });
+    who.set({ name, email }); curMsgs.push(r.message); $('thread').innerHTML = threadHtml(curMsgs); $('thread').scrollTop = 1e9;
+    $('m-body').value = ''; note.textContent = 'Sent. We’ll get back to you soon; replies show up here.';
+  }catch(e){ note.textContent = e.message; note.style.color = '#9b1c1c'; if(e.status === 401){ store.set(null); showLogin(e.message); } }
+  btn.disabled = false; btn.textContent = 'Send message';
+}
 async function load(token){
-  try{ render(await call({ action:'content', token })); }
+  try{ const d = await call({ action:'content', token }); curToken = token; curMsgs = d.messages || []; render(d); }
   catch(e){ if(previewToken){ show('unavailable'); return; } store.set(null); showLogin(e.status === 401 ? e.message : ''); }
 }
 

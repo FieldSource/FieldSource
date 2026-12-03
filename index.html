@@ -4522,6 +4522,12 @@ async function pmPortalCreate(){
     const me = currentUser && currentUser.email || '';
     const r = await sbFetch('POST','/rest/v1/client_portals', { project_id:pmPortal.projectId, slug, enabled:false, org_name:g('pps-org'), title:g('pps-title'),
       contact_name:(typeof USER_DISPLAY_NAMES!=='undefined' && USER_DISPLAY_NAMES[me]) || '', contact_email:me, show_timeline:false, created_by:me });
+    // if the logo library has this school, start with its first logo (colors picked from it)
+    try{
+      const lib = await pmLogoLib(), best = pmLogoMatches(lib, g('pps-org'))[0];
+      // only when the whole school name is in the client name
+      if(best && pmLogoNorm(g('pps-org')).includes(pmLogoNorm(best.client))){ pmPortal.portal = r[0]; await pmPortalUseLibLogo(best.logo, true); }
+    }catch(e){ console.warn('logo library', e); }
     pmOpenPortal(pmPortal.projectId);
   }catch(e){
     err.textContent = /duplicate|unique|23505/i.test(e.message) ? 'That page address is already used. Try another.' : 'Couldn’t create it: '+e.message.slice(0,160);
@@ -4545,6 +4551,7 @@ function pmPortalRender(){
       <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-end;flex:none">
         <label style="display:flex;gap:5px;align-items:center;font-size:12px;font-weight:600;cursor:pointer;color:${i.published?'var(--green)':'var(--text-3)'}"><input type="checkbox" ${i.published?'checked':''} onchange="pmPortalItem('${i.id}',{published:this.checked},true)">${i.published?'Published':'Hidden'}</label>
         <div><button class="pm-ic" title="Move up" onclick="pmPortalMove('${i.id}',-1)">▲</button><button class="pm-ic" title="Move down" onclick="pmPortalMove('${i.id}',1)">▼</button><button class="pm-ic" title="Delete" onclick="pmPortalDelete('${i.id}')">🗑</button></div>
+        ${pmPortalMailBtn(i)}
       </div></div>`;
   pmModal(`<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap">
       <div><div class="sheet-title" style="margin:0">🌐 Client page</div>
@@ -4561,7 +4568,8 @@ function pmPortalRender(){
           ${pmPortal.logoUrl?`<img src="${pmPortal.logoUrl}" style="max-width:100%;max-height:100%;object-fit:contain">`:`<span style="font-size:11px;color:var(--text-3);text-align:center">No logo yet</span>`}</div>
         <div style="flex:1;min-width:220px">
           <div class="pm-lbl">Logo</div>
-          <label class="pm-btn" style="display:inline-block">⬆ ${P.logo_path?'Replace logo':'Upload logo'}<input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" style="display:none" onchange="pmPortalLogo(this.files[0])"></label>
+          <button class="pm-btn" onclick="pmPortalLogoLibrary()">🗂 Logo library</button>
+          <label class="pm-btn" style="display:inline-block">⬆ ${P.logo_path?'Upload a different logo':'Upload logo'}<input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" style="display:none" onchange="pmPortalLogo(this.files[0])"></label>
           <span id="ppl-status" style="font-size:12px;color:var(--text-2);margin-left:6px">A PNG with a clear background works best. The page colors come from it.</span>
           <div style="display:flex;gap:14px;margin-top:10px;align-items:center;flex-wrap:wrap">
             <label style="display:flex;gap:6px;align-items:center;font-size:12px">Main color <input type="color" value="${pmEsc(c.primary||'#1f4e8c')}" onchange="pmPortalSave({colors:{...pmPortal.portal.colors,primary:this.value}},true)"></label>
@@ -4578,6 +4586,8 @@ function pmPortalRender(){
       <div><div class="pm-lbl">Contact name</div><input class="pm-in" value="${pmEsc(P.contact_name||'')}" onchange="pmPortalSave({contact_name:this.value})"></div>
       <div><div class="pm-lbl">Contact email</div><input class="pm-in" value="${pmEsc(P.contact_email||'')}" onchange="pmPortalSave({contact_email:this.value})"></div>
       <div><div class="pm-lbl">Contact phone</div><input class="pm-in" value="${pmEsc(P.contact_phone||'')}" onchange="pmPortalSave({contact_phone:this.value})"></div>
+      <div style="grid-column:1/-1"><div class="pm-lbl">Client emails <span style="text-transform:none;letter-spacing:0;font-weight:400">(who gets an email when you click ✉ Email client; separate with commas)</span></div>
+        <input class="pm-in" value="${pmEsc((P.notify_emails||[]).join(', '))}" placeholder="e.g. superintendent@fhevs.org, ad@fhevs.org" onchange="pmPortalSaveEmails(this)"></div>
     </div>
 
     <div class="pm-card" style="margin-top:10px">
@@ -4605,6 +4615,7 @@ function pmPortalRender(){
         <input class="pm-in" style="flex:1.3" value="${pmEsc(i.body||'')}" placeholder="When, optional (e.g. Spring 2027)" onchange="pmPortalItem('${i.id}',{body:this.value})">
         <select class="pm-in" style="flex:0 0 118px" onchange="pmPortalItem('${i.id}',{status:this.value})">${[['upcoming','Upcoming'],['current','We’re here'],['done','Done']].map(([v,l])=>`<option value="${v}"${(i.status||'upcoming')===v?' selected':''}>${l}</option>`).join('')}</select>
         <label style="display:flex;gap:5px;align-items:center;font-size:12px;font-weight:600;cursor:pointer;flex:none;width:86px;color:${i.published?'var(--green)':'var(--text-3)'}"><input type="checkbox" ${i.published?'checked':''} onchange="pmPortalItem('${i.id}',{published:this.checked},true)">${i.published?'Shown':'Hidden'}</label>
+        <span style="flex:none;width:96px;text-align:right">${pmPortalMailBtn(i)}</span>
         <span style="flex:none;white-space:nowrap"><button class="pm-ic" title="Move up" onclick="pmPortalMove('${i.id}',-1)">▲</button><button class="pm-ic" title="Move down" onclick="pmPortalMove('${i.id}',1)">▼</button><button class="pm-ic" title="Delete" onclick="pmPortalDelete('${i.id}')">🗑</button></span>
       </div>`).join('')}
       ${!steps.length?'<div style="font-size:13px;color:var(--text-3);padding:10px 0 2px">No progress steps yet, so the client page won’t show a progress bar.</div>':''}
@@ -4615,9 +4626,10 @@ function pmPortalRender(){
       <div style="display:flex;flex-direction:column;gap:6px;max-height:300px;overflow-y:auto" id="ppl-thread">
         ${pmPortal.msgs.length?pmPortal.msgs.map(m=>`<div style="max-width:85%;align-self:${m.from_client?'flex-start':'flex-end'};background:${m.from_client?(m.read_at?'var(--bg)':'#fef9c3'):'var(--accent,#e8f5e9)'};border:1px solid var(--border);border-radius:10px;padding:7px 10px;font-size:13px">
           <div style="font-size:11px;color:var(--text-3);margin-bottom:2px"><b style="color:var(--text-2)">${pmEsc(m.author_name||(m.from_client?'Client':'Field Source'))}</b>${m.from_client?' (client)':''} · ${pmEsc(new Date(m.created_at).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}))}${m.author_email?` · <a href="mailto:${pmEsc(m.author_email)}" style="color:var(--text-2)">${pmEsc(m.author_email)}</a>`:''}</div>
-          <div style="white-space:pre-wrap">${pmEsc(m.body)}</div></div>`).join(''):'<div style="font-size:13px;color:var(--text-3)">No messages yet. The client can send messages from the bottom of their page, and you’ll get an email and a 🔔 when they do.</div>'}
+          <div style="white-space:pre-wrap">${pmEsc(m.body)}</div>${m.emailed_at?`<div style="font-size:11px;color:var(--text-3);margin-top:2px">✉ emailed to the client</div>`:''}</div>`).join(''):'<div style="font-size:13px;color:var(--text-3)">No messages yet. The client can send messages from the bottom of their page, and you’ll get an email and a 🔔 when they do.</div>'}
       </div>
       <div style="display:flex;gap:6px;margin-top:8px;align-items:flex-end"><textarea id="ppl-reply" class="pm-in" rows="2" placeholder="Reply (shows on their page under Messages)"></textarea><button class="pm-btn primary" onclick="pmPortalReply(this)">Send</button></div>
+      <label style="display:flex;gap:6px;align-items:center;font-size:12px;margin-top:5px;color:var(--text-2)"><input type="checkbox" id="ppl-reply-mail" ${(P.notify_emails||[]).length?'checked':'disabled'}> Also email the reply to the client${(P.notify_emails||[]).length?` (${pmEsc(P.notify_emails.join(', '))})`:' (add Client emails above first)'}</label>
     </div>
 
     <div class="pm-card" style="margin-top:10px">
@@ -4627,6 +4639,7 @@ function pmPortalRender(){
           <label class="pm-btn">⬆ Renderings<input type="file" multiple accept="image/*" style="display:none" onchange="pmPortalAddFiles(this.files,'rendering')"></label>
           <label class="pm-btn">⬆ Documents<input type="file" multiple style="display:none" onchange="pmPortalAddFiles(this.files,'document')"></label>
           <button class="pm-btn" onclick="pmPortalAddUpdate()">＋ Update</button>
+          ${items.some(i=>i.published&&!i.notified_at)?`<button class="pm-btn" onclick="pmPortalNotify()" title="Pick which published items to tell the client about">✉ Email client about new items (${items.filter(i=>i.published&&!i.notified_at).length})</button>`:''}
         </div>
       </div>
       <div id="ppl-up" style="font-size:12px;color:var(--text-2)"></div>
@@ -4655,7 +4668,7 @@ async function pmPortalLogo(file){
     const path = await pmPortalUpload(file, 'logo-'+file.name);
     const old = pmPortal.portal.logo_path;
     await pmPortalSave({ logo_path:path, ...(colors?{ colors }:{}) });
-    if(old) fetch(`${SUPABASE_URL}/storage/v1/object/${PM_BUCKET}/${encodeURI(old)}`, { method:'DELETE', headers:{ Authorization:`Bearer ${sbToken()}`, apikey:SUPABASE_KEY } }).catch(()=>{});
+    if(old && !old.startsWith('logos/')) fetch(`${SUPABASE_URL}/storage/v1/object/${PM_BUCKET}/${encodeURI(old)}`, { method:'DELETE', headers:{ Authorization:`Bearer ${sbToken()}`, apikey:SUPABASE_KEY } }).catch(()=>{});
     pmPortal.logoUrl = await pmPortalSigned(path, 3600);
     pmPortalRender(); pmPortalThumbs(); if(colors) pmToast('Logo saved · colors picked from it (change them below if needed)');
   }catch(e){ st.textContent = 'Upload failed: '+e.message; st.style.color='#b91c1c'; }
@@ -4680,6 +4693,91 @@ async function pmPortalAddUpdate(){
     pmPortal.items.push(r[0]); pmPortalRender(); pmPortalThumbs();
   }catch(e){ alert('Couldn’t add the update: '+e.message); }
 }
+function pmPortalMailBtn(i){
+  if(!i.published) return '';
+  if(i.notified_at) return `<a style="font-size:11px;color:var(--text-3);white-space:nowrap;cursor:pointer" title="Emailed by ${pmEsc(i.notified_by||'')}. Click to email again." onclick="pmPortalNotify(['${i.id}'])">✉ sent ${pmEsc(new Date(i.notified_at).toLocaleDateString('en-US',{month:'short',day:'numeric'}))}</a>`;
+  return `<button class="pm-ic" style="font-size:11px;white-space:nowrap;color:var(--text-2)" onclick="pmPortalNotify(['${i.id}'])">✉ Email client</button>`;
+}
+async function pmPortalSaveEmails(inp){
+  const list = [...new Set(inp.value.split(/[,;\s]+/).map(x=>x.trim().toLowerCase()).filter(Boolean))];
+  const bad = list.filter(x=>!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x));
+  if(bad.length){ alert('These don’t look like email addresses: '+bad.join(', ')); return; }
+  await pmPortalSave({ notify_emails:list }, true);
+}
+// Pick which published items to tell the client about, add an optional note, send one email from my Gmail.
+function pmPortalNotify(ids){
+  const P = pmPortal.portal;
+  if(!(P.notify_emails||[]).length){ alert('Add the client’s email address(es) under Client emails first.'); return; }
+  if(!P.enabled){ alert('Turn the page on first, so the link in the email works.'); return; }
+  const pre = ids || pmPortal.items.filter(i=>i.published && !i.notified_at).map(i=>i.id);
+  const list = pmPortal.items.filter(i=>i.published && (!i.notified_at || pre.includes(i.id)));
+  const label = i => i.kind==='milestone' ? `Progress: ${i.status==='done'?i.title+' complete':i.status==='current'?'now at '+i.title:'coming up: '+i.title}` : `${{rendering:'Rendering',document:'Document',update:'Update'}[i.kind]}: ${i.title||i.file_name||'(no title)'}`;
+  pmModal(`<div class="sheet-title">✉ Email the client</div>
+    <div style="font-size:13px;color:var(--text-2);margin:-4px 0 10px">To <b>${pmEsc(P.notify_emails.join(', '))}</b>, from your Gmail. It lists what’s new and links to their page; it never includes the password or the files themselves.</div>
+    <div class="pm-lbl">What to mention</div>
+    <div style="border:1px solid var(--border);border-radius:8px;padding:6px 10px;margin-bottom:10px;max-height:240px;overflow-y:auto">${list.map(i=>`<label style="display:flex;gap:8px;align-items:center;font-size:13px;padding:4px 0"><input type="checkbox" class="ppn-item" value="${i.id}" ${pre.includes(i.id)?'checked':''}>${pmEsc(label(i))}${i.notified_at?' <span style="color:var(--text-3);font-size:11px">(emailed before)</span>':''}</label>`).join('')}</div>
+    <div class="pm-lbl">Note at the top (optional)</div>
+    <textarea id="ppn-note" class="pm-in" rows="3" placeholder="e.g. Here are the updated renderings from last week’s meeting."></textarea>
+    <div id="ppn-err" style="color:#b91c1c;font-size:13px;margin-top:6px"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px"><button class="pm-btn" onclick="pmPortalRender();pmPortalThumbs()">Cancel</button><button class="pm-btn primary" id="ppn-btn" onclick="pmPortalNotifySend()">Send email</button></div>`, 560);
+}
+async function pmPortalNotifySend(){
+  const ids = [...document.querySelectorAll('.ppn-item:checked')].map(x=>x.value), err = document.getElementById('ppn-err'), btn = document.getElementById('ppn-btn');
+  if(!ids.length){ err.textContent = 'Check at least one item.'; return; }
+  btn.disabled = true; btn.textContent = 'Sending…';
+  try{
+    const r = await pmPortalFn({ action:'notify', portal_id:pmPortal.portal.id, item_ids:ids, note:document.getElementById('ppn-note').value });
+    const me = (currentUser&&currentUser.email)||'';
+    pmPortal.items.forEach(i=>{ if(ids.includes(i.id)){ i.notified_at = r.at; i.notified_by = me; } });
+    pmPortalRender(); pmPortalThumbs(); pmToast('Emailed '+r.sent_to.join(', '));
+  }catch(e){ err.textContent = e.message; btn.disabled = false; btn.textContent = 'Send email'; }
+}
+// ── Logo library (client_logos table; files in project-files/logos/<school>/) ──
+let pmLogoLibCache = null;
+async function pmLogoLib(){
+  if(pmLogoLibCache) return pmLogoLibCache;
+  const rows = await sbFetch('GET', '/rest/v1/client_logos?select=id,client_name,file_path,file_name,mime&order=client_name.asc,file_name.asc') || [];
+  return (pmLogoLibCache = rows);
+}
+const PM_LOGO_STOP = new Set(['city','of','the','school','schools','local','high','hs','district','csd','lsd','evsd','for','and','at','field','fields','park','baseball','softball','stadium','project','ohio','oh']);
+const pmLogoNorm = t => ' '+String(t||'').toLowerCase().replace(/\bmt\b\.?/g,'mount').replace(/\bst\b\.?/g,'saint').replace(/[^a-z0-9 ]+/g,' ').replace(/\s+/g,' ').trim()+' ';
+const pmLogoWords = t => pmLogoNorm(t).split(/\s+/).filter(w=>w.length>1 && !PM_LOGO_STOP.has(w));
+// Ranks library schools against a client name: score = shared meaningful words (1+ means a likely match).
+function pmLogoMatches(lib, name){
+  const want = new Set(pmLogoWords(name)), seen = {};
+  lib.forEach(l=>{ if(!seen[l.client_name]){ const w = pmLogoWords(l.client_name); seen[l.client_name] = { client:l.client_name, logo:l, score: w.filter(x=>want.has(x)).length / Math.max(1, Math.min(w.length, want.size||1)) }; } });
+  return Object.values(seen).filter(x=>x.score>0).sort((a,b)=>b.score-a.score);
+}
+async function pmPortalLogoLibrary(){
+  const lib = await pmLogoLib().catch(e=>{ alert('Couldn’t load the logo library: '+e.message); return null; }); if(!lib) return;
+  const P = pmPortal.portal, sugg = new Set(pmLogoMatches(lib, P.org_name || (pmProject(pmPortal.projectId)||{}).client).map(m=>m.client));
+  const r = await fetch(`${SUPABASE_URL}/storage/v1/object/sign/${PM_BUCKET}`, { method:'POST', headers:{ Authorization:`Bearer ${sbToken()}`, apikey:SUPABASE_KEY, 'Content-Type':'application/json' }, body: JSON.stringify({ expiresIn:3600, paths: lib.map(l=>l.file_path) }) });
+  const signed = {}; (await r.json().catch(()=>[])).forEach(x=>{ if(x.signedURL) signed[x.path] = `${SUPABASE_URL}/storage/v1${x.signedURL}`; });
+  pmPortal.libUrls = signed;
+  const groups = {}; lib.forEach(l=>(groups[l.client_name] = groups[l.client_name] || []).push(l));
+  const order = Object.keys(groups).sort((a,b)=>(sugg.has(b)-sugg.has(a)) || a.localeCompare(b));
+  pmModal(`<div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><div class="sheet-title" style="margin:0">🗂 Logo library</div><button class="pm-btn" onclick="pmPortalRender();pmPortalThumbs()">Back</button></div>
+    <div style="font-size:13px;color:var(--text-2);margin:4px 0 10px">${lib.length} logos for ${order.length} schools. Click one to use it; the page colors come from it.</div>
+    <input class="pm-in" placeholder="Search schools…" oninput="document.querySelectorAll('.pll-grp').forEach(g=>g.style.display=g.dataset.n.includes(this.value.toLowerCase())?'':'none')" style="margin-bottom:10px">
+    <div style="max-height:62vh;overflow-y:auto">${order.map(c=>`<div class="pll-grp" data-n="${pmEsc(c.toLowerCase())}" style="margin-bottom:12px">
+      <div style="font-size:12px;font-weight:700;color:var(--text-2);margin-bottom:5px">${pmEsc(c)}${sugg.has(c)?' <span class="pm-chip" style="background:#dcfce7;color:#166534">suggested</span>':''}</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">${groups[c].map(l=>`<button onclick="pmPortalUseLibLogo(pmLogoLibCache.find(x=>x.id==='${l.id}'))" title="${pmEsc(l.file_name)}" style="width:104px;height:104px;border:2px solid ${P.logo_path===l.file_path?'var(--green)':'var(--border)'};border-radius:10px;background:#fff;padding:8px;cursor:pointer;display:grid;place-items:center"><img src="${signed[l.file_path]||''}" loading="lazy" style="max-width:100%;max-height:100%;object-fit:contain"></button>`).join('')}</div>
+    </div>`).join('')}</div>`, 760);
+}
+async function pmPortalUseLibLogo(l, quiet){
+  if(!l) return;
+  try{
+    let url = pmPortal.libUrls && pmPortal.libUrls[l.file_path];
+    if(!url) url = await pmPortalSigned(l.file_path, 600);
+    const blob = await (await fetch(url)).blob();
+    const colors = await pmPortalLogoColors(new File([blob], l.file_name, { type: blob.type || l.mime })).catch(()=>null);
+    const old = pmPortal.portal.logo_path;
+    await pmPortalSave({ logo_path:l.file_path, ...(colors?{ colors }:{}) });
+    if(old && old !== l.file_path && !old.startsWith('logos/')) fetch(`${SUPABASE_URL}/storage/v1/object/${PM_BUCKET}/${encodeURI(old)}`, { method:'DELETE', headers:{ Authorization:`Bearer ${sbToken()}`, apikey:SUPABASE_KEY } }).catch(()=>{});
+    if(quiet) return;
+    pmPortal.logoUrl = url; pmPortalRender(); pmPortalThumbs(); pmToast(`Using ${l.client_name} logo · colors picked from it`);
+  }catch(e){ if(quiet) throw e; alert('Couldn’t use that logo: '+e.message); }
+}
 async function pmPortalAddStep(title, status){
   try{
     const r = await sbFetch('POST','/rest/v1/client_portal_items', { portal_id:pmPortal.portal.id, kind:'milestone', title:title||'', status:status||'upcoming', published:false, sort:Math.max(0,...pmPortal.items.map(i=>i.sort||0))+1, created_by:(currentUser&&currentUser.email)||'' });
@@ -4699,9 +4797,16 @@ async function pmPortalReply(btn){
   try{
     const me = (currentUser&&currentUser.email)||'';
     const r = await sbFetch('POST','/rest/v1/client_portal_messages', { portal_id:pmPortal.portal.id, from_client:false, author_name:(typeof USER_DISPLAY_NAMES!=='undefined' && USER_DISPLAY_NAMES[me]) || me.split('@')[0], staff_email:me, body });
-    pmPortal.msgs.push(r[0]); pmPortalRender(); pmPortalThumbs();
+    const mail = document.getElementById('ppl-reply-mail')?.checked && pmPortal.portal.enabled;
+    pmPortal.msgs.push(r[0]);
+    let note = pmPortal.portal.enabled ? 'Reply posted on their page' : 'Reply saved. The page is off, so they’ll see it once it’s on';
+    if(mail){
+      try{ const x = await pmPortalFn({ action:'notify', portal_id:pmPortal.portal.id, message_id:r[0].id }); r[0].emailed_at = x.at; note = 'Reply posted and emailed to '+x.sent_to.join(', '); }
+      catch(e){ alert('The reply is on their page, but the email didn’t send: '+e.message); }
+    }
+    pmPortalRender(); pmPortalThumbs();
     const th = document.getElementById('ppl-thread'); if(th) th.scrollTop = th.scrollHeight;
-    pmToast(pmPortal.portal.enabled ? 'Reply posted on their page' : 'Reply saved. The page is off, so they’ll see it once it’s on');
+    pmToast(note);
   }catch(e){ alert('Couldn’t send: '+e.message); btn.disabled = false; }
 }
 async function pmPortalMarkRead(){

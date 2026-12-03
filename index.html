@@ -4649,7 +4649,8 @@ function pmPortalRender(){
 
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:14px;flex-wrap:wrap">
       <button class="pm-btn" onclick="pmPortalCopyLogin()">⧉ Copy link + sign-in for the client</button>
-      <button class="pm-btn ${P.enabled?'':'primary'}" onclick="pmPortalToggle()">${P.enabled?'Turn page off':'Turn page on'}</button>
+      <span style="display:flex;gap:6px"><button class="pm-btn" style="color:#b91c1c;border-color:#fecaca" onclick="pmPortalDeletePage()">🗑 Delete client page</button>
+      <button class="pm-btn ${P.enabled?'':'primary'}" onclick="pmPortalToggle()">${P.enabled?'Turn page off':'Turn page on'}</button></span>
     </div>`, 780);
 }
 function pmPortalPw(){ const w='abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789', a=new Uint32Array(12); crypto.getRandomValues(a); return [...a].map(n=>w[n%w.length]).join('').replace(/(.{4})(.{4})(.{4})/,'$1-$2-$3'); }
@@ -4777,6 +4778,32 @@ async function pmPortalUseLibLogo(l, quiet){
     if(quiet) return;
     pmPortal.logoUrl = url; pmPortalRender(); pmPortalThumbs(); pmToast(`Using ${l.client_name} logo · colors picked from it`);
   }catch(e){ if(quiet) throw e; alert('Couldn’t use that logo: '+e.message); }
+}
+// Deletes the page and everything on it (sign-in, items, messages and uploaded files). Library logos are kept.
+function pmPortalDeletePage(){
+  const P = pmPortal.portal, files = pmPortal.items.filter(i=>i.file_path).length, msgs = pmPortal.msgs.length;
+  pmModal(`<div class="sheet-title" style="color:#b91c1c">🗑 Delete this client page?</div>
+    <div style="font-size:13px;line-height:1.5;margin:-4px 0 12px">This permanently removes <b>${pmEsc(location.host)}/portal/${pmEsc(P.slug)}</b>: the client sign-in, ${pmPortal.items.length} item${pmPortal.items.length===1?'':'s'} (${files} uploaded file${files===1?'':'s'}) and ${msgs} message${msgs===1?'':'s'}. It can’t be undone.
+      ${P.enabled?'<br><br>The client is currently able to sign in. If you only want to hide it, use <b>Turn page off</b> instead.':''}</div>
+    <div class="pm-lbl">Type the page address <b style="text-transform:none;letter-spacing:0">${pmEsc(P.slug)}</b> to confirm</div>
+    <input id="ppd-slug" class="pm-in" autocomplete="off" oninput="document.getElementById('ppd-btn').disabled = this.value.trim().toLowerCase() !== '${P.slug}'">
+    <div id="ppd-err" style="color:#b91c1c;font-size:13px;margin-top:6px"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px"><button class="pm-btn" onclick="pmPortalRender();pmPortalThumbs()">Cancel</button>
+      <button class="pm-btn" id="ppd-btn" disabled style="background:#b91c1c;color:#fff;border-color:#b91c1c" onclick="pmPortalDeleteConfirm(this)">Delete permanently</button></div>`, 520);
+  setTimeout(()=>document.getElementById('ppd-slug')?.focus(), 50);
+}
+async function pmPortalDeleteConfirm(btn){
+  const P = pmPortal.portal; btn.disabled = true; btn.textContent = 'Deleting…';
+  try{
+    const paths = [...pmPortal.items.map(i=>i.file_path), P.logo_path].filter(x=>x && !x.startsWith('logos/'));
+    await sbFetch('DELETE', `/rest/v1/client_portals?id=eq.${P.id}`);   // also removes its sign-in, items and messages
+    const left = await sbFetch('GET', `/rest/v1/client_portals?id=eq.${P.id}&select=id`);
+    if(left && left.length) throw new Error('The page is still there. You may not have permission to delete it.');
+    if(paths.length) await fetch(`${SUPABASE_URL}/storage/v1/object/${PM_BUCKET}`, { method:'DELETE', headers:{ Authorization:`Bearer ${sbToken()}`, apikey:SUPABASE_KEY, 'Content-Type':'application/json' }, body: JSON.stringify({ prefixes: paths }) }).catch(e=>console.warn('file cleanup', e));
+    if(typeof portalUnread!=='undefined'){ portalUnread = portalUnread.filter(m=>m.portal_id!==P.id); if(typeof updateApprovalBell==='function') updateApprovalBell(); }
+    document.getElementById('pm-overlay')?.remove(); pmPortal = null;
+    pmToast(`Client page ${P.slug} deleted`);
+  }catch(e){ document.getElementById('ppd-err').textContent = 'Couldn’t delete: '+e.message; btn.disabled = false; btn.textContent = 'Delete permanently'; }
 }
 async function pmPortalAddStep(title, status){
   try{
@@ -8389,7 +8416,7 @@ function calcLoan(l){
 function renderFleet(){
   const today = new Date(); today.setHours(0,0,0,0);
   const userEmail = (currentUser&&currentUser.email||'').toLowerCase();
-  const canEdit = ['jake@fieldsourceohio.com','ryan@fieldsourceohio.com','matt@fieldsourceohio.com'].includes(userEmail);
+  const canEdit = ['jake@fieldsourceohio.com','ryan@fieldsourceohio.com','matt@fieldsourceohio.com','haller@fieldsourceohio.com'].includes(userEmail);   // add, edit and delete loans
 
   if(!fleetLoans.length){
     document.getElementById('main-content').innerHTML = `<div style="text-align:center;padding:48px;color:var(--text-3)">Loading fleet data...</div>`;

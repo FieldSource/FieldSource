@@ -8,6 +8,7 @@
 //
 // Client actions:  brand {slug}  ·  login {slug, username, password}  ·  content {token}  ·  send_message {token, name, email, body}
 // Staff actions (signed into the tracker): set_login {portal_id, username, password}  ·  preview {portal_id}
+//   notify {portal_id, item_ids[] | message_id, note}: emails the client's addresses on file from the staff member's Gmail
 const crypto = require('crypto');
 const SUPABASE_URL = 'https://pldlvtlbgxizbppaliag.supabase.co';
 const SB_KEY = process.env.SUPABASE_SERVICE_KEY;
@@ -69,29 +70,80 @@ const portalBySlug = async slug => (await sb('GET', `client_portals?slug=eq.${en
 const PM_EMAILS = { Ryan: 'ryan@fieldsourceohio.com', Brian: 'brian@fieldsourceohio.com', Wes: 'wes@fieldsourceohio.com', Jake: 'jake@fieldsourceohio.com' };
 const MAX_MSG_PER_HOUR = 15;
 
-// Email staff about a new client message, sent through a connected Gmail (the contact's, the manager's or Jake's) to themselves.
+const SITE = process.env.URL || 'https://fieldsourcetracker.netlify.app';
+const encHdr = x => /[^\x20-\x7E]/.test(x) ? '=?UTF-8?B?' + Buffer.from(x).toString('base64') + '?=' : x;
+const escH = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+// Send through a staff member's connected Gmail. Returns false if they have no working connection.
+async function gmailSend(senderEmail, { to, replyTo, subject, text, html }) {
+  if (!process.env.GOOGLE_CLIENT_ID) return false;
+  const key = encodeURIComponent(String(senderEmail).toLowerCase());
+  const [tok] = await sb('GET', `gmail_tokens?user_email=eq.${key}&select=refresh_token,google_email`) || [];
+  if (!tok) return false;
+  const t = await (await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: process.env.GOOGLE_CLIENT_ID, client_secret: process.env.GOOGLE_CLIENT_SECRET, refresh_token: tok.refresh_token, grant_type: 'refresh_token' }).toString() })).json().catch(() => ({}));
+  if (!t.access_token) {
+    if (t.error) await sb('PATCH', `gmail_tokens?user_email=eq.${key}`, { broken_at: new Date().toISOString(), broken_reason: t.error_description || t.error }, 'return=minimal').catch(() => {});
+    return false;
+  }
+  const bnd = 'fsp_' + Date.now().toString(36), b64 = x => Buffer.from(x).toString('base64').replace(/(.{76})/g, '$1\r\n');
+  const lines = [`From: ${tok.google_email}`, `To: ${to.join(', ')}`, ...(replyTo ? [`Reply-To: ${replyTo}`] : []), `Subject: ${encHdr(subject)}`, 'MIME-Version: 1.0'];
+  if (html) lines.push(`Content-Type: multipart/alternative; boundary="${bnd}"`, '', `--${bnd}`, 'Content-Type: text/plain; charset="UTF-8"', 'Content-Transfer-Encoding: base64', '', b64(text), '',
+    `--${bnd}`, 'Content-Type: text/html; charset="UTF-8"', 'Content-Transfer-Encoding: base64', '', b64(html), '', `--${bnd}--`);
+  else lines.push('Content-Type: text/plain; charset="UTF-8"', 'Content-Transfer-Encoding: base64', '', b64(text));
+  const r = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', { method: 'POST', headers: { Authorization: `Bearer ${t.access_token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ raw: Buffer.from(lines.join('\r\n')).toString('base64url') }) });
+  if (!r.ok) throw new Error(`Gmail ${r.status}: ${(await r.text()).slice(0, 160)}`);
+  return true;
+}
+
+// Email staff about a new client message: to the page's contact and the project manager, sent through whichever of them
+// (or Jake) has Gmail connected.
 async function notifyStaff(p, proj, msg) {
   const to = [...new Set([p.contact_email, proj && PM_EMAILS[proj.manager]].filter(Boolean).map(e => e.toLowerCase()))];
   if (!to.length) to.push('jake@fieldsourceohio.com');
-  if (!process.env.GOOGLE_CLIENT_ID) return;
+  const who = msg.author_name || 'Someone', org = p.org_name || (proj && proj.client) || 'a client';
+  const text = `${who}${msg.author_email ? ` (${msg.author_email})` : ''} sent a message on the ${org} client page (${p.title || (proj && proj.name) || ''}):\n\n${msg.body}\n\n` +
+    `Reply in the tracker: Design → ${proj ? proj.name : 'the project'} → 🌐 Client page → Messages. Your reply shows on their page.\n` +
+    (msg.author_email ? `Or email them back at ${msg.author_email}.\n` : '');
   for (const sender of [...to, 'jake@fieldsourceohio.com']) {
-    try {
-      const [tok] = await sb('GET', `gmail_tokens?user_email=eq.${encodeURIComponent(sender)}&broken_at=is.null&select=refresh_token,google_email`) || [];
-      if (!tok) continue;
-      const t = await (await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ client_id: process.env.GOOGLE_CLIENT_ID, client_secret: process.env.GOOGLE_CLIENT_SECRET, refresh_token: tok.refresh_token, grant_type: 'refresh_token' }).toString() })).json().catch(() => ({}));
-      if (!t.access_token) continue;
-      const enc = x => /[^\x20-\x7E]/.test(x) ? '=?UTF-8?B?' + Buffer.from(x).toString('base64') + '?=' : x;
-      const who = msg.author_name || 'Someone', org = p.org_name || (proj && proj.client) || 'a client';
-      const body = `${who}${msg.author_email ? ` (${msg.author_email})` : ''} sent a message on the ${org} client page (${p.title || (proj && proj.name) || ''}):\n\n${msg.body}\n\n` +
-        `Reply in the tracker: Design → ${proj ? proj.name : 'the project'} → 🌐 Client page → Messages. Your reply shows on their page.\n` +
-        (msg.author_email ? `Or email them back at ${msg.author_email}.\n` : '');
-      const raw = Buffer.from([`From: ${tok.google_email}`, `To: ${to.join(', ')}`, ...(msg.author_email ? [`Reply-To: ${msg.author_email}`] : []), `Subject: ${enc(`Client message: ${org} — ${who}`)}`,
-        'MIME-Version: 1.0', 'Content-Type: text/plain; charset="UTF-8"', 'Content-Transfer-Encoding: base64', '', Buffer.from(body).toString('base64')].join('\r\n')).toString('base64url');
-      const r = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', { method: 'POST', headers: { Authorization: `Bearer ${t.access_token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ raw }) });
-      if (r.ok) return;
-    } catch (e) { console.error('notify', e.message); }
+    try { if (await gmailSend(sender, { to, replyTo: msg.author_email, subject: `Client message: ${org} — ${who}`, text })) return; }
+    catch (e) { console.error('notify', e.message); }
   }
+}
+
+// The email a client gets when staff choose to tell them about something new. It never contains the password,
+// files or anything not already published; it links to the page, where they sign in.
+const KIND_WORD = { rendering: 'rendering', document: 'document', update: 'update', milestone: 'progress update' };
+function clientEmail(p, proj, { items, reply, note, staffName }) {
+  const org = p.org_name || (proj && proj.client) || '', title = p.title || (proj && proj.name) || 'your project';
+  const url = `${SITE}/portal/${p.slug}`, color = (p.colors && p.colors.primary) || '#1f4e8c', accent = (p.colors && p.colors.secondary) || '#c8a23c';
+  const lines = reply ? [{ head: 'A reply to your message', body: reply.body }] : items.map(i =>
+    i.kind === 'milestone' ? { head: `Project progress: ${i.status === 'done' ? `${i.title} is complete` : i.status === 'current' ? `now at ${i.title}` : `coming up: ${i.title}`}`, body: i.body ? `Timing: ${i.body}` : '' }
+    : i.kind === 'update' ? { head: i.title || 'Project update', body: i.body || '' }
+    : { head: `New ${KIND_WORD[i.kind]}: ${i.title || i.file_name || ''}`, body: i.body || '' });
+  const subject = reply ? `Reply from Field Source — ${title}`
+    : lines.length === 1 ? `${lines[0].head} — ${title}` : `${lines.length} new items on your project page — ${title}`;
+  const text = [`Hello${org ? ' ' + org : ''} team,`, '', ...(note ? [note, ''] : []),
+    reply ? `${staffName || 'Field Source'} replied on your project page:` : `There's something new on the ${title} project page:`, '',
+    ...lines.flatMap(l => [`• ${l.head}`, ...(l.body ? [`  ${l.body}`] : [])]), '', `See it here (sign in with your project page username and password): ${url}`, '',
+    `Questions? Just reply to this email.`, `${staffName || ''}${staffName ? ', ' : ''}Field Source`].join('\n');
+  const html = `<!doctype html><html><body style="margin:0;background:#f4f3ef;font-family:Arial,Helvetica,sans-serif;color:#1b1d21">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f3ef;padding:24px 12px"><tr><td align="center">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;border-radius:10px;overflow:hidden">
+<tr><td style="background:${escH(color)};padding:22px 28px;border-bottom:5px solid ${escH(accent)};color:#ffffff">
+  <div style="font-size:12px;letter-spacing:2px;text-transform:uppercase;opacity:.85">${escH(org)}</div>
+  <div style="font-size:24px;font-weight:bold;margin-top:4px;text-transform:uppercase">${escH(title)}</div></td></tr>
+<tr><td style="padding:26px 28px 8px;font-size:15px;line-height:1.55">
+  ${note ? `<p style="margin:0 0 16px;white-space:pre-wrap">${escH(note)}</p>` : ''}
+  <p style="margin:0 0 14px">${reply ? `${escH(staffName || 'Field Source')} replied on your project page:` : 'There’s something new on your project page:'}</p>
+  ${lines.map(l => `<div style="border-left:4px solid ${escH(color)};background:#f7f7f5;padding:12px 16px;margin:0 0 10px;border-radius:4px">
+    <div style="font-weight:bold;font-size:16px">${escH(l.head)}</div>${l.body ? `<div style="margin-top:4px;white-space:pre-wrap;color:#3c4048">${escH(l.body)}</div>` : ''}</div>`).join('')}
+</td></tr>
+<tr><td style="padding:12px 28px 28px"><a href="${escH(url)}" style="display:inline-block;background:${escH(color)};color:#ffffff;text-decoration:none;font-weight:bold;padding:13px 22px;border-radius:8px">Open the project page</a>
+  <div style="font-size:12px;color:#6b7078;margin-top:12px">Sign in with your project page username and password. Questions? Just reply to this email.</div></td></tr>
+<tr><td style="padding:14px 28px;background:#fafaf8;border-top:1px solid #ecebe6;font-size:12px;color:#6b7078">${escH(staffName || '')}${staffName ? ' · ' : ''}Field Source</td></tr>
+</table></td></tr></table></body></html>`;
+  return { subject, text, html };
 }
 
 exports.handler = async function (event) {
@@ -176,10 +228,34 @@ exports.handler = async function (event) {
     }
 
     // ---------- staff (signed into the tracker) ----------
-    if (b.action === 'set_login' || b.action === 'preview') {
+    if (b.action === 'set_login' || b.action === 'preview' || b.action === 'notify') {
       const u = await staffUser(event); if (!u) return json(401, { error: 'Sign in to the tracker first.' });
-      const [p] = await sb('GET', `client_portals?id=eq.${encodeURIComponent(b.portal_id || '')}&select=id`) || [];
+      const [p] = await sb('GET', `client_portals?id=eq.${encodeURIComponent(b.portal_id || '')}&select=*`) || [];
       if (!p) return json(404, { error: 'Client page not found.' });
+      if (b.action === 'notify') {
+        const to = (p.notify_emails || []).map(e => String(e).trim()).filter(e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e));
+        if (!to.length) return json(400, { error: 'Add the client’s email address(es) under Client emails first.' });
+        if (!p.enabled) return json(400, { error: 'Turn the page on first, so the link in the email works.' });
+        const [proj] = await sb('GET', `pm_projects?id=eq.${p.project_id}&select=name,client`) || [];
+        let items = [], reply = null;
+        if (b.message_id) {
+          [reply] = await sb('GET', `client_portal_messages?id=eq.${encodeURIComponent(b.message_id)}&portal_id=eq.${p.id}&from_client=is.false&select=*`) || [];
+          if (!reply) return json(404, { error: 'Reply not found.' });
+        } else {
+          const ids = (Array.isArray(b.item_ids) ? b.item_ids : []).map(String).filter(x => /^[0-9a-f-]{36}$/i.test(x)).slice(0, 30);
+          if (!ids.length) return json(400, { error: 'Nothing picked to email about.' });
+          items = await sb('GET', `client_portal_items?id=in.(${ids.join(',')})&portal_id=eq.${p.id}&published=is.true&select=*&order=sort.asc`) || [];
+          if (!items.length) return json(400, { error: 'Only published items can be emailed. Check Published first.' });
+        }
+        const names = { 'jake@fieldsourceohio.com': 'Jake', 'ryan@fieldsourceohio.com': 'Ryan', 'matt@fieldsourceohio.com': 'Matt', 'gibson@fieldsourceohio.com': 'Ali', 'haller@fieldsourceohio.com': 'Dan Haller', 'brian@fieldsourceohio.com': 'Brian', 'wes@fieldsourceohio.com': 'Wes' };
+        const mail = clientEmail(p, proj, { items, reply, note: String(b.note || '').trim().slice(0, 2000), staffName: names[u.email.toLowerCase()] || '' });
+        const ok = await gmailSend(u.email, { to, replyTo: u.email, ...mail });
+        if (!ok) return json(400, { error: 'Your Gmail isn’t connected, so the tracker can’t send from you. Click ✉ Connect Gmail at the top of the tracker, then try again.' });
+        const now = new Date().toISOString();
+        if (reply) await sb('PATCH', `client_portal_messages?id=eq.${reply.id}`, { emailed_at: now }, 'return=minimal');
+        else await sb('PATCH', `client_portal_items?id=in.(${items.map(i => i.id).join(',')})`, { notified_at: now, notified_by: u.email }, 'return=minimal');
+        return json(200, { ok: true, sent_to: to, count: items.length || 1, at: now });
+      }
       if (b.action === 'preview')
         return json(200, { token: await makeToken({ p: p.id, pv: 1, by: u.email, exp: Date.now() + PREVIEW_HOURS * 3600e3 }) });
       const username = String(b.username || '').trim(), pw = String(b.password || '');
@@ -193,4 +269,4 @@ exports.handler = async function (event) {
     return json(400, { error: 'Unknown action' });
   } catch (e) { console.error(e); return json(500, { error: 'Something went wrong. Please try again.' }); }
 };
-exports._test = { hashPassword, checkPassword, makeToken, readToken };
+exports._test = { hashPassword, checkPassword, makeToken, readToken, clientEmail };

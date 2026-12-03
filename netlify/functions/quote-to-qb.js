@@ -54,10 +54,8 @@ exports.handler = async function (event) {
   try {
     const user = await requireUser(event);
     if (!user) return json(401, { error: 'Please log in to the tracker again.' });
-    const { draft, customerId } = JSON.parse(event.body || '{}');
+    const { draft, customerId, updateId } = JSON.parse(event.body || '{}');
     if (!draft || !Array.isArray(draft.items) || !draft.items.length) return json(400, { error: 'The quote has no line items.' });
-    const missing = draft.items.filter(i => !i.qb_item_id || i.unit_price === null || i.unit_price === '' || isNaN(Number(i.unit_price)));
-    if (missing.length) return json(400, { error: `Every line needs a QuickBooks item and a price. Check: ${missing.map(i => i.title).join(', ')}` });
 
     const realm = (await getSetting('QB_REALM_ID')) || process.env.QB_REALM_ID;
     const token = await qbAccess();
@@ -73,8 +71,23 @@ exports.handler = async function (event) {
       return d;
     };
 
+    // Editing an estimate that already exists: replace its lines, keep its number and customer
+    let existing = null;
+    if (updateId) {
+      const got = await qb(`estimate/${encodeURIComponent(updateId)}`);
+      existing = got.Estimate;
+      if (!existing) return json(404, { error: 'That estimate isn’t in QuickBooks anymore.' });
+      if (existing.TxnStatus === 'Closed') return json(400, { error: 'This estimate is closed in QuickBooks (it has been invoiced), so it can’t be changed from the tracker.' });
+      // a line with no item picked keeps the item that line already has in QuickBooks
+      const old = (existing.Line || []).filter(l => l.DetailType === 'SalesItemLineDetail');
+      draft.items.forEach((it, i) => { if (!it.qb_item_id && old[i]) it.qb_item_id = old[i].SalesItemLineDetail.ItemRef.value; });
+    }
+    const missing = draft.items.filter(i => !i.qb_item_id || i.unit_price === null || i.unit_price === '' || isNaN(Number(i.unit_price)));
+    if (missing.length) return json(400, { error: `Every line needs a QuickBooks item and a price. Check: ${missing.map(i => i.title).join(', ')}` });
+
+
     // Find the customer: exact name, then close matches. Ambiguous -> ask staff to pick.
-    let custId = customerId;
+    let custId = customerId || (existing && existing.CustomerRef && existing.CustomerRef.value);
     if (!custId) {
       const name = String(draft.client || '').trim();
       if (!name) return json(400, { error: 'The quote needs a client.' });
@@ -101,6 +114,15 @@ exports.handler = async function (event) {
         SalesItemLineDetail: { ItemRef: { value: String(it.qb_item_id) }, Qty: qty, UnitPrice: price, TaxCodeRef: { value: draft.taxable === true ? 'TAX' : 'NON' } },
       };
     });
+
+    if (existing) {
+      const upd = await qb('estimate', { method: 'POST', body: JSON.stringify({
+        Id: existing.Id, SyncToken: existing.SyncToken, sparse: true, Line: lines,
+        PrivateNote: `${existing.PrivateNote || ''}\nEdited in the Field Source Tracker by ${user.email} on ${new Date().toISOString().slice(0, 10)}.`.trim().slice(0, 4000),
+      }) });
+      const e2 = upd.Estimate;
+      return json(200, { docNumber: e2.DocNumber, id: e2.Id, total: e2.TotalAmt, updated: true });
+    }
 
     // QuickBooks has custom transaction numbers on, so it won't number estimates made through the API.
     // Use the next number after the highest recent estimate number.

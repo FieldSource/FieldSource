@@ -17,3 +17,10 @@
 # Runs at 13:00 and 14:00 UTC; the function only sends on the run that is 9 AM Eastern, so daylight saving time doesn't matter.
 [functions."weekly-task-email"]
   schedule = "0 13,14 * * 1"
+
+
+# Client project pages: fieldsourcetracker.netlify.app/portal/<name> shows portal.html (the page reads the name from the address)
+[[redirects]]
+  from = "/portal/*"
+  to = "/portal.html"
+  status = 200

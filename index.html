@@ -8687,8 +8687,10 @@ let estimateCreatedFrom = '';
 let estimateClientFilter = ''; // '' = all clients, '__none__' = no client set
 let estimateCreatedTo = '';
 
+var estQuoteIds = new Set();   // estimates built in the quote builder (their client-style quote can be reopened)
 async function loadEstimates(){
   try {
+    sbFetch('GET', '/rest/v1/estimate_quotes?select=estimate_id').then(r=>{ estQuoteIds = new Set((r||[]).map(x=>x.estimate_id)); }).catch(()=>{});
     const data = await sbFetch('GET', '/rest/v1/estimates?select=*&order=est_due_date.asc,project_name.asc');
     estimates = (data||[]).map(r=>({
       id: r.id,
@@ -9089,6 +9091,7 @@ function openEstimateDetail(id){
     ${e.qbSyncedAt?`<div style="font-size:11px;color:var(--text-3);margin-top:12px">Last synced from the Billing Tracker ${new Date(e.qbSyncedAt).toLocaleString()}</div>`:''}
     <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:16px">
       ${e.qbNumber&&canEdit?`<button id="handoff-btn" onclick="openHandoff('${e.id}')" class="site-chip" style="padding:8px 14px">🚀 Push to tracker</button>`:''}
+      ${estQuoteIds.has(e.id)?`<button onclick="openEstimateQuote('${e.id}')" class="site-chip" style="padding:8px 14px;font-weight:700;color:var(--green-dark)" title="The branded quote that goes to the client: preview, download or send it">🎨 Client quote</button>`:''}
       ${e.qbNumber?`<button id="qb-pdf-btn" onclick="previewQbEstimatePdf('${escEst(e.qbNumber)}')" class="site-chip" style="padding:8px 14px">📄 Preview estimate PDF</button>`:''}
       ${e.qbLink?`<a href="${escEst(e.qbLink)}" target="_blank" rel="noopener" class="site-chip" style="text-decoration:none;padding:8px 14px">Open in QuickBooks ↗</a>`:''}
       ${e.qbId && canEstAdmin() && !['Accepted','Closed'].includes(e.qbStatus) ? `<button onclick="estDeleteInQb('${e.id}')" class="site-chip" style="padding:8px 14px;color:#b91c1c">🗑 Delete in QuickBooks</button>` : ''}
@@ -11538,6 +11541,26 @@ async function qqLoadClientProfile(client){
   }catch(e){ console.warn('client profile', e); }
 }
 
+// Keep the finished quote with its estimate so the client-style PDF can be reopened later (🎨 Client quote)
+function qqSnapshot(){
+  return { d:qq.d, logo:qq.logo, color:qq.color, dark:qq.dark, style:qq.style||'estimate', preparedBy:qq.preparedBy, preparedEmail:qq.preparedEmail,
+           docNumber:qq.docNumber, qbId:qq.qbId, client:qq.client||null };
+}
+async function qqSaveQuoteCopy(){
+  try{
+    await sbFetch('POST', '/rest/v1/estimate_quotes?on_conflict=estimate_id', { estimate_id:qq.estRowId, quote:qqSnapshot(), created_by:(currentUser&&currentUser.email)||'', updated_at:new Date().toISOString() });
+    estQuoteIds.add(qq.estRowId);
+  }catch(e){ console.warn('saving the quote copy', e); }
+}
+async function openEstimateQuote(id){
+  try{
+    const rows = await sbFetch('GET', `/rest/v1/estimate_quotes?estimate_id=eq.${id}&select=quote`);
+    if(!rows || !rows[0]){ alert('This estimate wasn’t built in the quote builder, so there’s no client-style quote for it.'); return; }
+    document.getElementById('est-detail-overlay')?.remove();
+    qq = { request:'', qbItems:[], prefill:{}, candidates:null, status:'', busy:false, ...rows[0].quote, estRowId:id };
+    renderQuoteBuilder();
+  }catch(e){ alert('Couldn’t open the quote: '+e.message); }
+}
 async function qqSaveClientProfile(){
   const d = qq.d; if(!d.client) return;
   try{
@@ -11741,7 +11764,7 @@ function renderQuoteBuilder(){
 
   let body = `
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">
-      <div><div class="sheet-title" style="margin-bottom:2px">New quote${qq.docNumber?` · Quote No. ${escEst(qq.docNumber)}`:''}</div>
+      <div><div class="sheet-title" style="margin-bottom:2px">${qq.docNumber?`Quote No. ${escEst(qq.docNumber)}${qq.d&&qq.d.client?' · '+escEst(qq.d.client):''}`:'New quote'}</div>
       <div style="font-size:12px;color:var(--text-3)">Prices come from you or from QuickBooks, never made up. Nothing goes to QuickBooks until you click Create.</div></div>
       <button onclick="qqClose()" title="Close (the quote isn’t saved)" class="site-chip" style="padding:6px 12px">✕</button>
     </div>
@@ -11924,6 +11947,7 @@ async function qqCreateEstimate(customerId){
           updated_at: new Date().toISOString(),
         });
         qq.estRowId = made && made[0] && made[0].id;
+        if(qq.estRowId) await qqSaveQuoteCopy();
         // imported quote: keep the original file on the estimate as the "Quote" document
         if(qq.importInfo && qqImportFile && qq.estRowId){
           try{

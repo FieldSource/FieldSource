@@ -4493,9 +4493,12 @@ async function pmOpenPortal(projectId){
     const portal = rows && rows[0];
     if(!portal){ pmPortal = { projectId }; return pmPortalSetup(); }
     const items = await sbFetch('GET', `/rest/v1/client_portal_items?portal_id=eq.${portal.id}&select=*&order=sort.asc,created_at.asc`) || [];
-    pmPortal = { projectId, portal, items, logoUrl: await pmPortalSigned(portal.logo_path, 3600), thumbs:{} };
+    const msgs = await sbFetch('GET', `/rest/v1/client_portal_messages?portal_id=eq.${portal.id}&select=*&order=created_at.asc`) || [];
+    pmPortal = { projectId, portal, items, msgs, logoUrl: await pmPortalSigned(portal.logo_path, 3600), thumbs:{} };
     pmPortalRender();
     pmPortalThumbs();
+    const th = document.getElementById('ppl-thread'); if(th) th.scrollTop = th.scrollHeight;
+    pmPortalMarkRead();
   }catch(e){ pmModal(`<div style="padding:20px;color:#b91c1c">Couldn’t open the client page: ${pmEsc(e.message)}</div>`, 560); }
 }
 function pmPortalSetup(){
@@ -4518,7 +4521,7 @@ async function pmPortalCreate(){
   try{
     const me = currentUser && currentUser.email || '';
     const r = await sbFetch('POST','/rest/v1/client_portals', { project_id:pmPortal.projectId, slug, enabled:false, org_name:g('pps-org'), title:g('pps-title'),
-      contact_name:(typeof USER_DISPLAY_NAMES!=='undefined' && USER_DISPLAY_NAMES[me]) || '', contact_email:me, show_timeline:true, created_by:me });
+      contact_name:(typeof USER_DISPLAY_NAMES!=='undefined' && USER_DISPLAY_NAMES[me]) || '', contact_email:me, show_timeline:false, created_by:me });
     pmOpenPortal(pmPortal.projectId);
   }catch(e){
     err.textContent = /duplicate|unique|23505/i.test(e.message) ? 'That page address is already used. Try another.' : 'Couldn’t create it: '+e.message.slice(0,160);
@@ -4528,7 +4531,7 @@ async function pmPortalCreate(){
 function pmPortalRender(){
   const P = pmPortal.portal, items = pmPortal.items, c = P.colors||{}, url = pmPortalUrl(P.slug);
   const kinds = { rendering:'🖼 Renderings', document:'📄 Documents', update:'📝 Updates' };
-  const pub = items.filter(i=>i.published).length;
+  const content = items.filter(i=>i.kind!=='milestone'), steps = items.filter(i=>i.kind==='milestone'), pub = content.filter(i=>i.published).length;
   const row = i => `<div class="pm-row" style="align-items:flex-start;padding:8px 4px">
       ${i.kind==='rendering' ? `<div style="width:64px;height:48px;border-radius:6px;background:var(--surface) center/cover no-repeat;flex:none;${pmPortal.thumbs[i.id]?`background-image:url('${pmPortal.thumbs[i.id]}')`:''}" data-thumb="${i.id}"></div>` : ''}
       <div style="flex:1;min-width:0">
@@ -4575,7 +4578,6 @@ function pmPortalRender(){
       <div><div class="pm-lbl">Contact name</div><input class="pm-in" value="${pmEsc(P.contact_name||'')}" onchange="pmPortalSave({contact_name:this.value})"></div>
       <div><div class="pm-lbl">Contact email</div><input class="pm-in" value="${pmEsc(P.contact_email||'')}" onchange="pmPortalSave({contact_email:this.value})"></div>
       <div><div class="pm-lbl">Contact phone</div><input class="pm-in" value="${pmEsc(P.contact_phone||'')}" onchange="pmPortalSave({contact_phone:this.value})"></div>
-      <label style="display:flex;gap:6px;align-items:center;font-size:13px;align-self:end;padding-bottom:6px"><input type="checkbox" ${P.show_timeline?'checked':''} onchange="pmPortalSave({show_timeline:this.checked})"> Show the phase schedule (names, dates, % done)</label>
     </div>
 
     <div class="pm-card" style="margin-top:10px">
@@ -4593,8 +4595,34 @@ function pmPortalRender(){
     </div>
 
     <div class="pm-card" style="margin-top:10px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        <div><div class="pm-lbl" style="margin:0">Progress the client sees</div>
+          <div style="font-size:12px;color:var(--text-2);margin-top:2px">A few big steps, no dates or task detail. Nothing here changes on its own: you pick the current step, and only steps you check are shown.</div></div>
+        <div style="display:flex;gap:6px">${!steps.length?`<button class="pm-btn" onclick="pmPortalStepsFromPhases()">Start from this project’s phases</button>`:''}<button class="pm-btn" onclick="pmPortalAddStep()">＋ Step</button></div>
+      </div>
+      ${steps.map(i=>`<div class="pm-row" style="padding:7px 2px;flex-wrap:nowrap">
+        <input class="pm-in" style="flex:2;font-weight:600" value="${pmEsc(i.title||'')}" placeholder="Step (e.g. Design)" onchange="pmPortalItem('${i.id}',{title:this.value})">
+        <input class="pm-in" style="flex:1.3" value="${pmEsc(i.body||'')}" placeholder="When, optional (e.g. Spring 2027)" onchange="pmPortalItem('${i.id}',{body:this.value})">
+        <select class="pm-in" style="flex:0 0 118px" onchange="pmPortalItem('${i.id}',{status:this.value})">${[['upcoming','Upcoming'],['current','We’re here'],['done','Done']].map(([v,l])=>`<option value="${v}"${(i.status||'upcoming')===v?' selected':''}>${l}</option>`).join('')}</select>
+        <label style="display:flex;gap:5px;align-items:center;font-size:12px;font-weight:600;cursor:pointer;flex:none;width:86px;color:${i.published?'var(--green)':'var(--text-3)'}"><input type="checkbox" ${i.published?'checked':''} onchange="pmPortalItem('${i.id}',{published:this.checked},true)">${i.published?'Shown':'Hidden'}</label>
+        <span style="flex:none;white-space:nowrap"><button class="pm-ic" title="Move up" onclick="pmPortalMove('${i.id}',-1)">▲</button><button class="pm-ic" title="Move down" onclick="pmPortalMove('${i.id}',1)">▼</button><button class="pm-ic" title="Delete" onclick="pmPortalDelete('${i.id}')">🗑</button></span>
+      </div>`).join('')}
+      ${!steps.length?'<div style="font-size:13px;color:var(--text-3);padding:10px 0 2px">No progress steps yet, so the client page won’t show a progress bar.</div>':''}
+    </div>
+
+    <div class="pm-card" style="margin-top:10px" id="ppl-msgs">
+      <div class="pm-lbl" style="margin:0 0 8px">Messages from the client ${pmPortal.msgs.filter(m=>m.from_client&&!m.read_at).length?`<span class="pm-chip" style="background:#fee2e2;color:#991b1b;text-transform:none;letter-spacing:0">${pmPortal.msgs.filter(m=>m.from_client&&!m.read_at).length} new</span>`:''}</div>
+      <div style="display:flex;flex-direction:column;gap:6px;max-height:300px;overflow-y:auto" id="ppl-thread">
+        ${pmPortal.msgs.length?pmPortal.msgs.map(m=>`<div style="max-width:85%;align-self:${m.from_client?'flex-start':'flex-end'};background:${m.from_client?(m.read_at?'var(--bg)':'#fef9c3'):'var(--accent,#e8f5e9)'};border:1px solid var(--border);border-radius:10px;padding:7px 10px;font-size:13px">
+          <div style="font-size:11px;color:var(--text-3);margin-bottom:2px"><b style="color:var(--text-2)">${pmEsc(m.author_name||(m.from_client?'Client':'Field Source'))}</b>${m.from_client?' (client)':''} · ${pmEsc(new Date(m.created_at).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}))}${m.author_email?` · <a href="mailto:${pmEsc(m.author_email)}" style="color:var(--text-2)">${pmEsc(m.author_email)}</a>`:''}</div>
+          <div style="white-space:pre-wrap">${pmEsc(m.body)}</div></div>`).join(''):'<div style="font-size:13px;color:var(--text-3)">No messages yet. The client can send messages from the bottom of their page, and you’ll get an email and a 🔔 when they do.</div>'}
+      </div>
+      <div style="display:flex;gap:6px;margin-top:8px;align-items:flex-end"><textarea id="ppl-reply" class="pm-in" rows="2" placeholder="Reply (shows on their page under Messages)"></textarea><button class="pm-btn primary" onclick="pmPortalReply(this)">Send</button></div>
+    </div>
+
+    <div class="pm-card" style="margin-top:10px">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
-        <div class="pm-lbl" style="margin:0">What the client sees <span style="text-transform:none;letter-spacing:0;font-weight:400">· ${pub} of ${items.length} published</span></div>
+        <div class="pm-lbl" style="margin:0">What the client sees <span style="text-transform:none;letter-spacing:0;font-weight:400">· ${pub} of ${content.length} published</span></div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
           <label class="pm-btn">⬆ Renderings<input type="file" multiple accept="image/*" style="display:none" onchange="pmPortalAddFiles(this.files,'rendering')"></label>
           <label class="pm-btn">⬆ Documents<input type="file" multiple style="display:none" onchange="pmPortalAddFiles(this.files,'document')"></label>
@@ -4603,7 +4631,7 @@ function pmPortalRender(){
       </div>
       <div id="ppl-up" style="font-size:12px;color:var(--text-2)"></div>
       ${['rendering','document','update'].map(k=>{ const l = items.filter(i=>i.kind===k); return l.length?`<div style="font-size:12px;font-weight:700;margin:12px 0 2px;color:var(--text-2)">${kinds[k]}</div>${l.map(row).join('')}`:''; }).join('')}
-      ${!items.length?'<div style="font-size:13px;color:var(--text-3);padding:14px 0;text-align:center">Nothing added yet. Upload renderings or documents, or post an update. New items start hidden; check Published when they’re ready.</div>':''}
+      ${!content.length?'<div style="font-size:13px;color:var(--text-3);padding:14px 0;text-align:center">Nothing added yet. Upload renderings or documents, or post an update. New items start hidden; check Published when they’re ready.</div>':''}
     </div>
 
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:14px;flex-wrap:wrap">
@@ -4651,6 +4679,54 @@ async function pmPortalAddUpdate(){
     const r = await sbFetch('POST','/rest/v1/client_portal_items', { portal_id:pmPortal.portal.id, kind:'update', title:'', body:'', item_date:pmToday(), published:false, sort:Math.max(0,...pmPortal.items.map(i=>i.sort||0))+1, created_by:(currentUser&&currentUser.email)||'' });
     pmPortal.items.push(r[0]); pmPortalRender(); pmPortalThumbs();
   }catch(e){ alert('Couldn’t add the update: '+e.message); }
+}
+async function pmPortalAddStep(title, status){
+  try{
+    const r = await sbFetch('POST','/rest/v1/client_portal_items', { portal_id:pmPortal.portal.id, kind:'milestone', title:title||'', status:status||'upcoming', published:false, sort:Math.max(0,...pmPortal.items.map(i=>i.sort||0))+1, created_by:(currentUser&&currentUser.email)||'' });
+    pmPortal.items.push(r[0]); if(!title){ pmPortalRender(); pmPortalThumbs(); }
+  }catch(e){ alert('Couldn’t add the step: '+e.message); }
+}
+// Copies only the phase names (all hidden, all Upcoming). Nothing stays linked to the schedule.
+async function pmPortalStepsFromPhases(){
+  const phases = pmKids(pmPortal.projectId, null).filter(i=>i.type==='phase');
+  if(!phases.length){ pmPortalAddStep(); return; }
+  for(const ph of phases) await pmPortalAddStep(ph.title, 'upcoming');
+  pmPortalRender(); pmPortalThumbs(); pmToast(`Added ${phases.length} steps (hidden). Rename them, pick the current one and check the ones to show.`);
+}
+async function pmPortalReply(btn){
+  const ta = document.getElementById('ppl-reply'), body = ta.value.trim(); if(!body) return;
+  btn.disabled = true;
+  try{
+    const me = (currentUser&&currentUser.email)||'';
+    const r = await sbFetch('POST','/rest/v1/client_portal_messages', { portal_id:pmPortal.portal.id, from_client:false, author_name:(typeof USER_DISPLAY_NAMES!=='undefined' && USER_DISPLAY_NAMES[me]) || me.split('@')[0], staff_email:me, body });
+    pmPortal.msgs.push(r[0]); pmPortalRender(); pmPortalThumbs();
+    const th = document.getElementById('ppl-thread'); if(th) th.scrollTop = th.scrollHeight;
+    pmToast(pmPortal.portal.enabled ? 'Reply posted on their page' : 'Reply saved. The page is off, so they’ll see it once it’s on');
+  }catch(e){ alert('Couldn’t send: '+e.message); btn.disabled = false; }
+}
+async function pmPortalMarkRead(){
+  const unread = pmPortal.msgs.filter(m=>m.from_client && !m.read_at); if(!unread.length) return;
+  const now = new Date().toISOString(), me = (currentUser&&currentUser.email)||'';
+  try{
+    await sbFetch('PATCH', `/rest/v1/client_portal_messages?portal_id=eq.${pmPortal.portal.id}&from_client=is.true&read_at=is.null`, { read_at:now, read_by:me });
+    portalUnread = portalUnread.filter(m=>m.portal_id!==pmPortal.portal.id); if(typeof updateApprovalBell==='function') updateApprovalBell();
+  }catch(e){ console.warn('mark read', e); }
+}
+// ── client messages in the 🔔: unread ones on pages where I'm the contact or the project manager (Jake sees all) ──
+var portalUnread = [], portalUnreadLoaded = false;
+async function portalLoadUnread(){
+  try{
+    const rows = await sbFetch('GET', '/rest/v1/client_portal_messages?from_client=is.true&read_at=is.null&select=id,portal_id,author_name,body,created_at,client_portals(project_id,org_name,contact_email,pm_projects(name,manager))&order=created_at.desc') || [];
+    const me = ((currentUser&&currentUser.email)||'').toLowerCase(), myName = typeof pmMe==='function' ? pmMe() : null;
+    portalUnread = rows.filter(m=>{ const P = m.client_portals||{}, pr = P.pm_projects||{};
+      return me==='jake@fieldsourceohio.com' || (P.contact_email||'').toLowerCase()===me || (myName && pr.manager===myName); });
+    if(typeof updateApprovalBell==='function') updateApprovalBell(portalUnread.length>0);
+  }catch(e){ console.warn('client messages', e); }
+}
+function portalOpenFromBell(projectId){
+  document.getElementById('approval-panel')?.remove(); document.querySelectorAll('#approval-backdrop').forEach(b=>b.remove());
+  if(typeof pmShow==='function'){ pm.sel = projectId; }
+  pmOpenPortal(projectId);
 }
 async function pmPortalItem(id, patch, rerender){
   try{ const r = await pmPortalPatch('client_portal_items', id, patch); const i = pmPortal.items.findIndex(x=>x.id===id); if(i>-1) pmPortal.items[i] = r || { ...pmPortal.items[i], ...patch }; if(rerender){ pmPortalRender(); pmPortalThumbs(); } }
@@ -14927,7 +15003,9 @@ function openApprovalPanel(isRefresh){
     </div>`).join('') + (pending.length?`<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:var(--text-3);margin:14px 0 8px">Vendor invoices</div>`:'') : '';
   const rcN = (typeof bellReceiptCount==='function') ? bellReceiptCount() : 0;
   const rcHtml = rcN ? `<div onclick="document.getElementById('approval-panel')?.remove();document.querySelectorAll('#approval-backdrop').forEach(b=>b.remove());rcptFilter='submitted';setView('receipts')" style="cursor:pointer;background:var(--bg);border:1px solid var(--border);border-left:4px solid #0ea5e9;border-radius:var(--radius);padding:10px 12px;margin-bottom:10px;font-size:13px">🧾 <b>${rcN} card receipt${rcN===1?'':'s'}</b> waiting for review <span style="color:var(--text-3)">· Card Receipts</span></div>` : '';
-  const toHtml = rcHtml + inbHtml + vdHtml + rbHtml + ((rcHtml||inbHtml||vdHtml||rbHtml) && (toHtml0 || pending.length) ? '<div style="height:6px"></div>' : '') + (toHtml0 || ((rbHtml||vdHtml) && pending.length ? `<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:var(--text-3);margin:14px 0 8px">Vendor invoices</div>` : ''));
+  const pmByPage = {}; (typeof portalUnread!=='undefined' ? portalUnread : []).forEach(m=>{ const k = m.portal_id; (pmByPage[k] = pmByPage[k] || { p:m.client_portals||{}, list:[] }).list.push(m); });
+  const pmsgHtml = Object.values(pmByPage).map(g=>`<div onclick="portalOpenFromBell('${g.p.project_id}')" style="cursor:pointer;background:#fefce8;border:1px solid #fde047;border-left:4px solid #eab308;border-radius:var(--radius);padding:10px 12px;margin-bottom:10px;font-size:13px">💬 <b>${toEsc(g.p.org_name||'Client')}</b> sent ${g.list.length===1?'a message':g.list.length+' messages'} on their client page<div style="color:var(--text-2);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${toEsc(g.list[0].author_name||'')}: ${toEsc(g.list[0].body)}</div></div>`).join('');
+  const toHtml = pmsgHtml + rcHtml + inbHtml + vdHtml + rbHtml + ((pmsgHtml||rcHtml||inbHtml||vdHtml||rbHtml) && (toHtml0 || pending.length) ? '<div style="height:6px"></div>' : '') + (toHtml0 || ((rbHtml||vdHtml) && pending.length ? `<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:var(--text-3);margin:14px 0 8px">Vendor invoices</div>` : ''));
 
   const panel = document.createElement('div');
   panel.id = 'approval-panel';
@@ -14937,13 +15015,13 @@ function openApprovalPanel(isRefresh){
     <div style="padding:20px 20px 16px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center">
       <div>
         <div style="font-size:16px;font-weight:700;color:var(--text)">Pending Approvals</div>
-        <div style="font-size:12px;color:var(--text-3);margin-top:2px">${[toList.length?`${toList.length} time-off request${toList.length!==1?'s':''}`:'', pending.length?`${pending.length} invoice${pending.length!==1?'s':''}`:''].filter(Boolean).join(' · ')||'Nothing'} waiting</div>
+        <div style="font-size:12px;color:var(--text-3);margin-top:2px">${[pmsgHtml?`${portalUnread.length} client message${portalUnread.length!==1?'s':''}`:'', toList.length?`${toList.length} time-off request${toList.length!==1?'s':''}`:'', pending.length?`${pending.length} invoice${pending.length!==1?'s':''}`:''].filter(Boolean).join(' · ')||((rcHtml||inbHtml||vdHtml||rbHtml)?'Items':'Nothing')} waiting</div>
       </div>
       <button onclick="document.getElementById('approval-panel').remove();document.querySelectorAll('#approval-backdrop').forEach(b=>b.remove())" style="background:none;border:none;font-size:20px;cursor:pointer;color:var(--text-3);padding:4px">✕</button>
     </div>
     <div id="approval-panel-body" style="flex:1;overflow-y:auto;padding:12px 16px">
       ${toHtml}
-      ${pending.length===0?(toList.length?'':'<div style="text-align:center;padding:40px;color:var(--text-3)">No pending approvals</div>'):
+      ${pending.length===0?(toHtml.trim()?'':'<div style="text-align:center;padding:40px;color:var(--text-3)">No pending approvals</div>'):
         pending.map(f=>{
           const safe = f.id.replace(/'/g,"\\'");
           const safePath = f.filePath.replace(/'/g,"\\'");
@@ -15048,12 +15126,14 @@ function updateApprovalBell(pulse){
   if(!approvalRulesLoaded && currentUser){ approvalRulesLoaded = true; loadApprovalRules().then(()=>updateApprovalBell()); }
   const vd = ((typeof bellVendorItems==='function') ? bellVendorItems().length : 0) + ((typeof canBillInvoices==='function' && canBillInvoices() && typeof vendInbox!=='undefined') ? vendInbox.length : 0);
   const rc = (typeof bellReceiptCount==='function') ? bellReceiptCount() : 0;
-  const inv = bellInvoices().length, to = bellTimeOff().length, rb = bellBillRequests().length, total = inv + to + rb + vd + rc;
+  if(!portalUnreadLoaded && currentUser){ portalUnreadLoaded = true; portalLoadUnread(); setInterval(portalLoadUnread, 5*60*1000); }
+  const pmsg = portalUnread.length;
+  const inv = bellInvoices().length, to = bellTimeOff().length, rb = bellBillRequests().length, total = inv + to + rb + vd + rc + pmsg;
   const bell = document.getElementById('approval-bell');
   const badge = document.getElementById('approval-badge');
   if(bell){
     bell.style.display = total > 0 ? '' : 'none';
-    bell.title = [rc?`${rc} card receipt${rc===1?'':'s'} to review`:'', vd?`${vd} vendor${vd===1?'':'s'} need documents reviewed`:'', rb?`${rb} ready to bill`:'', to?`${to} time-off request${to===1?'':'s'}`:'', inv?`${inv} invoice${inv===1?'':'s'}`:''].filter(Boolean).join(' · ') + ' to review';
+    bell.title = [pmsg?`${pmsg} client message${pmsg===1?'':'s'}`:'', rc?`${rc} card receipt${rc===1?'':'s'} to review`:'', vd?`${vd} vendor${vd===1?'':'s'} need documents reviewed`:'', rb?`${rb} ready to bill`:'', to?`${to} time-off request${to===1?'':'s'}`:'', inv?`${inv} invoice${inv===1?'':'s'}`:''].filter(Boolean).join(' · ') + ' to review';
     if(pulse && total){ bell.animate([{transform:'rotate(0)'},{transform:'rotate(-18deg)'},{transform:'rotate(16deg)'},{transform:'rotate(-10deg)'},{transform:'rotate(0)'}], {duration:700, iterations:2}); }
   }
   if(badge) badge.textContent = total;

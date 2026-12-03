@@ -9091,11 +9091,12 @@ function openEstimateDetail(id){
     ${e.qbSyncedAt?`<div style="font-size:11px;color:var(--text-3);margin-top:12px">Last synced from the Billing Tracker ${new Date(e.qbSyncedAt).toLocaleString()}</div>`:''}
     <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:16px">
       ${e.qbNumber&&canEdit?`<button id="handoff-btn" onclick="openHandoff('${e.id}')" class="site-chip" style="padding:8px 14px">🚀 Push to tracker</button>`:''}
-      ${estQuoteIds.has(e.id)?`<button onclick="openEstimateQuote('${e.id}')" class="site-chip" style="padding:8px 14px;font-weight:700;color:var(--green-dark)" title="The branded quote that goes to the client: preview, download or send it">🎨 Client quote</button>`:''}
+      ${estQuoteIds.has(e.id)?`<button onclick="openEstimateQuotePdf('${e.id}',this)" class="site-chip" style="padding:8px 14px;font-weight:700;color:var(--green-dark)" title="Open the client quote PDF">🎨 Client quote</button>`:''}
       ${e.qbNumber?`<button id="qb-pdf-btn" onclick="previewQbEstimatePdf('${escEst(e.qbNumber)}')" class="site-chip" style="padding:8px 14px">📄 Preview estimate PDF</button>`:''}
       ${e.qbLink?`<a href="${escEst(e.qbLink)}" target="_blank" rel="noopener" class="site-chip" style="text-decoration:none;padding:8px 14px">Open in QuickBooks ↗</a>`:''}
       ${e.qbId && canEstAdmin() && !['Accepted','Closed'].includes(e.qbStatus) ? `<button onclick="estDeleteInQb('${e.id}')" class="site-chip" style="padding:8px 14px;color:#b91c1c">🗑 Delete in QuickBooks</button>` : ''}
-      ${canEdit?`<button onclick="document.getElementById('est-detail-overlay').remove();openEstimateModal('${e.id}')" class="site-chip" style="padding:8px 14px">✏️ Edit</button>`:''}
+      ${canEdit&&estQuoteIds.has(e.id)?`<button onclick="openEstimateQuote('${e.id}',true)" class="site-chip" style="padding:8px 14px" title="Change the quote: lines, prices, wording. Saves to QuickBooks too">✏️ Edit</button>`:''}
+      ${canEdit?`<button onclick="document.getElementById('est-detail-overlay').remove();openEstimateModal('${e.id}')" class="site-chip" style="padding:8px 14px" title="Tracker details: type, status, due date, notes">${estQuoteIds.has(e.id)?'⚙ Details':'✏️ Edit'}</button>`:''}
       <button onclick="document.getElementById('est-detail-overlay').remove()" class="btn-save" style="padding:8px 16px">Close</button>
     </div>`;
 
@@ -11544,22 +11545,70 @@ async function qqLoadClientProfile(client){
 // Keep the finished quote with its estimate so the client-style PDF can be reopened later (🎨 Client quote)
 function qqSnapshot(){
   return { d:qq.d, logo:qq.logo, color:qq.color, dark:qq.dark, style:qq.style||'estimate', preparedBy:qq.preparedBy, preparedEmail:qq.preparedEmail,
-           docNumber:qq.docNumber, qbId:qq.qbId, client:qq.client||null };
+           docNumber:qq.docNumber, qbId:qq.qbId, client:qq.client||null, qbItems:qq.qbItems||[] };
 }
 async function qqSaveQuoteCopy(){
   try{
-    await sbFetch('POST', '/rest/v1/estimate_quotes?on_conflict=estimate_id', { estimate_id:qq.estRowId, quote:qqSnapshot(), created_by:(currentUser&&currentUser.email)||'', updated_at:new Date().toISOString() });
+    await qqSaveQuoteCopyUpsert();
     estQuoteIds.add(qq.estRowId);
   }catch(e){ console.warn('saving the quote copy', e); }
 }
-async function openEstimateQuote(id){
+async function qqFromEstimate(id){
+  const rows = await sbFetch('GET', `/rest/v1/estimate_quotes?estimate_id=eq.${id}&select=quote`);
+  if(!rows || !rows[0]) throw new Error('This estimate wasn’t built in the quote builder, so there’s no client quote for it.');
+  return { request:'', qbItems:[], prefill:{}, candidates:null, status:'', busy:false, ...rows[0].quote, estRowId:id };
+}
+async function openEstimateQuote(id, edit){
   try{
-    const rows = await sbFetch('GET', `/rest/v1/estimate_quotes?estimate_id=eq.${id}&select=quote`);
-    if(!rows || !rows[0]){ alert('This estimate wasn’t built in the quote builder, so there’s no client-style quote for it.'); return; }
+    const q = await qqFromEstimate(id);
     document.getElementById('est-detail-overlay')?.remove();
-    qq = { request:'', qbItems:[], prefill:{}, candidates:null, status:'', busy:false, ...rows[0].quote, estRowId:id };
+    qq = q; if(edit){ qq.editing = true; qq.original = JSON.stringify(q.d); }
     renderQuoteBuilder();
   }catch(e){ alert('Couldn’t open the quote: '+e.message); }
+}
+// 🎨 Client quote: straight to the PDF
+async function openEstimateQuotePdf(id, btn){
+  const w = window.open('', '_blank');
+  const label = btn ? btn.innerHTML : ''; if(btn){ btn.disabled = true; btn.textContent = 'Building PDF…'; }
+  const keep = qq;
+  try{
+    qq = await qqFromEstimate(id);
+    const pdf = await qqPdf('b64');
+    if(!pdf) throw new Error('The PDF couldn’t be built.');
+    const blob = new Blob([Uint8Array.from(atob(pdf.b64), c=>c.charCodeAt(0))], { type:'application/pdf' });
+    const url = URL.createObjectURL(blob);
+    if(w) w.location = url; else window.open(url, '_blank');
+  }catch(e){ if(w) w.close(); alert('Couldn’t open the quote: '+e.message); }
+  qq = keep;
+  if(btn){ btn.disabled = false; btn.innerHTML = label; }
+}
+// Save an edited quote: update the QuickBooks estimate (same number), the tracker row and the saved quote
+async function qqSaveEdits(){
+  const d = qq.d;
+  if(!d.items.length){ alert('The quote needs at least one line.'); return; }
+  const noPrice = d.items.filter(i=>i.unit_price==null || i.unit_price==='' || isNaN(Number(i.unit_price)));
+  if(noPrice.length){ alert('Every line needs a price:\n- '+noPrice.map(i=>i.title||'(untitled line)').join('\n- ')); return; }
+  if(!confirm(`Save these changes?\n\nQuickBooks estimate #${qq.docNumber} will be updated to ${fmtEstMoney2(qqTotal())} (same estimate number).`)) return;
+  qq.busy = true; qq.status = 'Updating the QuickBooks estimate…'; renderQuoteBuilder();
+  try{
+    const r = await fetch('/.netlify/functions/quote-to-qb', { method:'POST', headers:{ 'Content-Type':'application/json', 'Authorization':'Bearer '+(currentToken||'') },
+      body: JSON.stringify({ draft: d, updateId: qq.qbId, customerId: (qq.client && qq.client.id) || null }) });
+    const data = await r.json().catch(()=>({error:`Error ${r.status}`}));
+    if(!r.ok) throw new Error(data.error||`Error ${r.status}`);
+    await sbFetch('PATCH', `/rest/v1/estimates?id=eq.${qq.estRowId}`, { amount: Math.round(qqTotal()*100)/100, project_name: d.title || d.client, updated_at: new Date().toISOString() });
+    await qqSaveQuoteCopyUpsert();
+    qq.editing = false; qq.status = ''; qq.busy = false;
+    if(typeof loadEstimates==='function') loadEstimates();
+    renderQuoteBuilder();
+    alert(`Saved. QuickBooks estimate #${qq.docNumber} now totals ${fmtEstMoney2(data.total)}.`);
+  }catch(e){ qq.status = '⚠️ '+e.message; qq.busy = false; renderQuoteBuilder(); }
+}
+async function qqSaveQuoteCopyUpsert(){
+  if(typeof ensureFreshToken==='function') await ensureFreshToken();
+  const r = await fetch(`${SUPABASE_URL}/rest/v1/estimate_quotes?on_conflict=estimate_id`, { method:'POST',
+    headers:{ apikey:SUPABASE_KEY, Authorization:'Bearer '+sbToken(), 'Content-Type':'application/json', Prefer:'resolution=merge-duplicates,return=minimal' },
+    body: JSON.stringify({ estimate_id:qq.estRowId, quote:qqSnapshot(), updated_at:new Date().toISOString() }) });
+  if(!r.ok) throw new Error('The quote copy didn’t save: '+(await r.text()).slice(0,120));
 }
 async function qqSaveClientProfile(){
   const d = qq.d; if(!d.client) return;
@@ -11583,6 +11632,7 @@ function qqPreparedName(email){
 // ✕ closes without keeping a draft; next time starts fresh
 function qqClose(){
   if(qq && qq.d && !qq.docNumber && !confirm('Close this quote? It won’t be saved.')) return;
+  if(qq && qq.editing && JSON.stringify(qq.d)!==qq.original && !confirm('Close without saving your changes?')) return;
   try{ localStorage.removeItem(QQ_KEY); }catch(e){}
   document.getElementById('quote-overlay')?.remove();
 }
@@ -11764,7 +11814,7 @@ function renderQuoteBuilder(){
 
   let body = `
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">
-      <div><div class="sheet-title" style="margin-bottom:2px">${qq.docNumber?`Quote No. ${escEst(qq.docNumber)}${qq.d&&qq.d.client?' · '+escEst(qq.d.client):''}`:'New quote'}</div>
+      <div><div class="sheet-title" style="margin-bottom:2px">${qq.docNumber?`${qq.editing?'Editing ':''}Quote No. ${escEst(qq.docNumber)}${qq.d&&qq.d.client?' · '+escEst(qq.d.client):''}`:'New quote'}</div>
       <div style="font-size:12px;color:var(--text-3)">Prices come from you or from QuickBooks, never made up. Nothing goes to QuickBooks until you click Create.</div></div>
       <button onclick="qqClose()" title="Close (the quote isn’t saved)" class="site-chip" style="padding:6px 12px">✕</button>
     </div>
@@ -11869,7 +11919,7 @@ function renderQuoteBuilder(){
       <div>${lbl('Prepared by email')}<input value="${escEst(qq.preparedEmail)}" oninput="qq.preparedEmail=this.value;qqSaveLocal()" style="${box}"></div>
     </div>
 
-    ${locked?'':`<div style="margin-top:16px;padding:10px;border:1px solid var(--border);border-radius:var(--radius-sm)">
+    ${locked&&!qq.editing?'':`<div style="margin-top:16px;padding:10px;border:1px solid var(--border);border-radius:var(--radius-sm)">
       ${lbl('Ask for a change')}
       <div style="display:flex;gap:8px"><input id="qq-change" placeholder="e.g. make it 60 tons, add a line for 2 hours of laser grading at $175/hr, drop the goal" style="${box}" onkeydown="if(event.key==='Enter'&&this.value.trim())qqDraft(this.value)">
       <button onclick="const v=document.getElementById('qq-change').value;if(v.trim())qqDraft(v)" class="site-chip" style="padding:6px 12px;white-space:nowrap" ${qq.busy?'disabled':''}>Apply</button></div>
@@ -11881,7 +11931,10 @@ function renderQuoteBuilder(){
 
     <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:18px;border-top:1px solid var(--border);padding-top:14px">
       <button onclick="qqPdf(false)" class="site-chip" style="padding:8px 14px">📄 Preview PDF</button>
-      ${locked && qq.importInfo
+      ${qq.editing
+        ? `<button onclick="if(JSON.stringify(qq.d)===qq.original||confirm('Discard your changes?')){qq.d=JSON.parse(qq.original);qq.editing=false;renderQuoteBuilder()}" class="site-chip" style="padding:8px 14px">Cancel changes</button>
+           <button onclick="qqSaveEdits()" class="btn-save" style="padding:8px 16px" ${qq.busy?'disabled':''}>Save changes to QuickBooks estimate #${escEst(qq.docNumber)}</button>`
+        : locked && qq.importInfo
         ? `<button onclick="qqImportAccepted()" class="btn-save" style="padding:8px 16px" ${qq.busy||qq.importAccepted?'disabled':''}>${qq.importAccepted?'✓ Marked accepted':'✓ Mark accepted'}</button>
            <button onclick="qqImportOpenEstimate()" class="site-chip" style="padding:8px 14px" title="Open the estimate to upload the client's PO and run Read & approve">📎 Upload the PO instead</button>
            <button onclick="if(confirm('Start a new quote?')){localStorage.removeItem(QQ_KEY);openQuoteBuilder()}" class="site-chip" style="padding:8px 14px">New quote</button>`

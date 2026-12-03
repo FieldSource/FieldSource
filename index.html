@@ -11549,16 +11549,32 @@ async function qqSaveClientProfile(){
   }catch(e){ console.warn('save profile', e); }
 }
 
+// Full names for "Prepared by" on quotes (falls back to the tracker display name)
+const QQ_FULL_NAMES = { jake:'Jake Diefenthaler', ryan:'Ryan DeMay', haller:'Dan Haller', gibson:'Ali Gibson', dan:'Dan Trubisky', wes:'Wes Ganobcik', alterman:'Will Alterman' };
+function qqPreparedName(email){
+  const key = String(email||'').toLowerCase().split('@')[0];
+  return QQ_FULL_NAMES[key] || (typeof USER_DISPLAY_NAMES!=='undefined' && USER_DISPLAY_NAMES[String(email||'').toLowerCase()]) || (key.charAt(0).toUpperCase()+key.slice(1));
+}
+// ✕ closes without keeping a draft; next time starts fresh
+function qqClose(){
+  if(qq && qq.d && !qq.docNumber && !confirm('Close this quote? It won’t be saved.')) return;
+  try{ localStorage.removeItem(QQ_KEY); }catch(e){}
+  document.getElementById('quote-overlay')?.remove();
+}
 function openQuoteBuilder(){
   let saved = null;
   try{ saved = JSON.parse(localStorage.getItem(QQ_KEY)||'null'); }catch(e){}
-  if(saved && saved.d && !saved.docNumber && confirm('You have an unfinished quote. Pick up where you left off?\n\n(Cancel starts a new one.)')) qq = saved;
+  if(saved && saved.d && !saved.docNumber && confirm('You have an unfinished quote. Pick up where you left off?\n\n(Cancel starts a new one.)')){
+    qq = saved;
+    const full = qqPreparedName(qq.preparedEmail);   // older drafts saved just the first name
+    if(qq.preparedBy && full.startsWith(qq.preparedBy+' ')) qq.preparedBy = full;
+  }
   else {
     const email = (currentUser&&currentUser.email)||'';
     const guess = email.split('@')[0]; 
     qq = { request:'', d:null, qbItems:[], logo:null, color:null, dark:null, docNumber:null, qbId:null, busy:false,
            client:null, prefill:{},
-           preparedBy: guess==='ryan'?'Ryan DeMay':guess.charAt(0).toUpperCase()+guess.slice(1), preparedEmail: email,
+           preparedBy: qqPreparedName(email), preparedEmail: email,
            candidates:null, status:'' };
   }
   qqLoadFsLogo();
@@ -11725,7 +11741,7 @@ function renderQuoteBuilder(){
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">
       <div><div class="sheet-title" style="margin-bottom:2px">New quote${qq.docNumber?` · Quote No. ${escEst(qq.docNumber)}`:''}</div>
       <div style="font-size:12px;color:var(--text-3)">Prices come from you or from QuickBooks, never made up. Nothing goes to QuickBooks until you click Create.</div></div>
-      <button onclick="document.getElementById('quote-overlay').remove()" class="site-chip" style="padding:6px 12px">✕</button>
+      <button onclick="qqClose()" title="Close (the quote isn’t saved)" class="site-chip" style="padding:6px 12px">✕</button>
     </div>
     <datalist id="qq-customers">${(qqCustomers||[]).map(c=>`<option value="${escEst(c.name)}">`).join('')}</datalist>
     <div style="margin-top:14px;display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap">
@@ -12178,15 +12194,17 @@ async function qqPdf(final){
   d.items.forEach((it,n)=>{
     font(false,8.9);
     const bl = (it.bullets||[]).filter(Boolean).map(b=>doc.splitTextToSize(b, dw-10));
-    const hh = 26 + bl.reduce((t,l)=>t+l.length*12.3,0) + 6;
+    font(true,10.5); const tLines = doc.splitTextToSize(String(it.title||''), dw); font(false,8.9);
+    const titleH = (tLines.length-1)*13;   // extra height when the item title wraps
+    const hh = 26 + titleH + bl.reduce((t,l)=>t+l.length*12.3,0) + 6;
     if(need(hh)) thead();
     if(n%2){ fill(TINT); doc.rect(X0, y, X4-X0, hh, 'F'); }
     const qty = Number(it.qty)||0, up = Number(it.unit_price)||0, amt = qty*up; total += amt;
     ink(P); font(true,11); doc.text(String(n+1), X0+10, y+19);
-    ink(INK); font(true,10.5); doc.text(String(it.title||''), X0+34, y+19, {maxWidth: dw});
+    ink(INK); font(true,10.5); doc.text(tLines, X0+34, y+19);
     font(false,9.8); doc.text(String(qty), cQ, y+19, {align:'center'}); doc.text(money(up), cR, y+19, {align:'right'});
     font(true,10); doc.text(money(amt), X4-10, y+19, {align:'right'});
-    let by = y + 33; ink(GREY); font(false,8.9);
+    let by = y + 33 + titleH; ink(GREY); font(false,8.9);
     bl.forEach(lines=>{ doc.text('•', X0+34, by); doc.text(lines, X0+43, by); by += lines.length*12.3; });
     y += hh;
   });

@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Project Page</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700;800&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  --p:#1f4e8c; --p-dark:#163a69; --p-ink:#fff; --s:#c8a23c; --s-ink:#1a1a1a;
+  --p-tint:#eef3f9; --bg:#f6f5f2; --card:#fff; --text:#1b1d21; --text-2:#5d6470; --line:#e4e2dc;
+  --radius:14px;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--text);font:16px/1.55 Barlow,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+h1,h2,h3,.cond{font-family:"Barlow Condensed",Barlow,sans-serif;letter-spacing:.01em}
+a{color:inherit}
+button{font:inherit;cursor:pointer}
+.hide{display:none!important}
+
+/* ---------- loading ---------- */
+#loading{min-height:100vh;display:grid;place-items:center;color:var(--text-2)}
+.spin{width:34px;height:34px;border:3px solid var(--line);border-top-color:var(--p);border-radius:50%;animation:sp 0.8s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+
+/* ---------- sign-in ---------- */
+#login{min-height:100vh;display:grid;grid-template-columns:1.1fr 1fr}
+.brand-side{position:relative;overflow:hidden;background:var(--p);color:var(--p-ink);display:flex;flex-direction:column;justify-content:center;align-items:center;padding:48px 32px;text-align:center}
+.brand-side::before{content:"";position:absolute;inset:0;opacity:.09;
+  background:repeating-linear-gradient(90deg,currentColor 0 2px,transparent 2px 12.5%)}
+.brand-side::after{content:"";position:absolute;left:0;right:0;bottom:0;height:10px;background:var(--s)}
+.logo-disc{position:relative;width:190px;height:190px;border-radius:50%;background:#fff;display:grid;place-items:center;box-shadow:0 18px 50px rgba(0,0,0,.25);padding:26px}
+.logo-disc img{max-width:100%;max-height:100%;object-fit:contain}
+.logo-disc .initials{font:800 64px "Barlow Condensed";color:var(--p)}
+.brand-side h1{position:relative;margin:28px 0 4px;font-size:44px;line-height:1;text-transform:uppercase;font-weight:800}
+.brand-side .sub{position:relative;font-size:18px;opacity:.85}
+.form-side{display:flex;align-items:center;justify-content:center;padding:40px 24px;background:#fff}
+.form{width:100%;max-width:360px}
+.eyebrow{font:700 13px "Barlow Condensed";letter-spacing:.14em;text-transform:uppercase;color:var(--p)}
+.form h2{font-size:34px;margin:4px 0 6px;line-height:1.05}
+.form p.lead{color:var(--text-2);margin:0 0 26px}
+label{display:block;font-size:13px;font-weight:600;color:var(--text-2);margin:0 0 6px}
+input{width:100%;font:inherit;padding:13px 14px;border:1.5px solid var(--line);border-radius:10px;background:#fff;color:var(--text);margin-bottom:16px;outline:none;transition:border-color .15s}
+input:focus{border-color:var(--p)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:0;border-radius:10px;padding:13px 18px;background:var(--p);color:var(--p-ink);font-weight:600;font-size:16px;transition:filter .15s}
+.btn:hover{filter:brightness(1.08)}
+.btn.block{width:100%}
+.btn:disabled{opacity:.6;cursor:default}
+.err{background:#fdecec;color:#9b1c1c;border-radius:8px;padding:10px 12px;font-size:14px;margin-bottom:14px}
+.fineprint{margin-top:26px;font-size:13px;color:var(--text-2)}
+
+/* ---------- page ---------- */
+.topbar{position:sticky;top:0;z-index:20;background:var(--p);color:var(--p-ink);border-bottom:4px solid var(--s)}
+.topbar .in{max-width:1180px;margin:0 auto;padding:10px 20px;display:flex;align-items:center;gap:12px}
+.mini-logo{width:40px;height:40px;border-radius:50%;background:#fff;display:grid;place-items:center;padding:5px;flex:none}
+.mini-logo img{max-width:100%;max-height:100%;object-fit:contain}
+.mini-logo .initials{font:800 17px "Barlow Condensed";color:var(--p)}
+.topbar .org{font:700 19px "Barlow Condensed";text-transform:uppercase;letter-spacing:.04em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.topbar nav{margin-left:auto;display:flex;gap:4px;align-items:center}
+.topbar nav a{text-decoration:none;font-size:14px;font-weight:500;padding:7px 10px;border-radius:8px;opacity:.9}
+.topbar nav a:hover{background:rgba(255,255,255,.14);opacity:1}
+.topbar .out{white-space:nowrap;background:transparent;border:1.5px solid currentColor;color:inherit;border-radius:8px;padding:6px 12px;font-size:14px;margin-left:6px;opacity:.9}
+.preview-bar{background:#111;color:#fff;text-align:center;font-size:14px;padding:8px 16px}
+.preview-bar b{color:#ffd76a}
+
+.hero{position:relative;min-height:440px;display:flex;align-items:flex-end;color:#fff;background:var(--p-dark);overflow:hidden}
+.hero .img{position:absolute;inset:0;background-size:cover;background-position:center}
+.hero .shade{position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,0) 25%,rgba(0,0,0,.72) 100%)}
+.hero.noimg{min-height:300px;background:var(--p);color:var(--p-ink)}
+.hero.noimg .shade{background:none}
+.hero.noimg::before{content:"";position:absolute;inset:0;opacity:.08;background:repeating-linear-gradient(90deg,currentColor 0 2px,transparent 2px 10%)}
+.hero .in{position:relative;max-width:1180px;width:100%;margin:0 auto;padding:40px 20px 44px}
+.hero .tag{display:inline-block;background:var(--s);color:var(--s-ink);font:700 13px "Barlow Condensed";letter-spacing:.14em;text-transform:uppercase;padding:5px 10px;border-radius:4px}
+.hero h1,.hero p{text-shadow:0 2px 18px rgba(0,0,0,.35)}
+.hero h1{font-size:clamp(40px,7vw,78px);line-height:.95;margin:14px 0 12px;text-transform:uppercase;font-weight:800;max-width:900px}
+.hero p{font-size:18px;max-width:680px;margin:0;opacity:.94;white-space:pre-wrap}
+
+main{max-width:1180px;margin:0 auto;padding:10px 20px 40px}
+section{padding:46px 0 10px}
+.sec-head{display:flex;align-items:baseline;gap:14px;margin-bottom:18px}
+.sec-head h2{margin:0;font-size:32px;text-transform:uppercase;font-weight:800;color:var(--text)}
+.sec-head .bar{flex:1;height:3px;background:linear-gradient(90deg,var(--s) 0 60px,var(--line) 60px)}
+.sec-head .count{font-size:14px;color:var(--text-2)}
+
+.gallery{display:grid;grid-template-columns:repeat(6,1fr);gap:12px}
+.shot{position:relative;border:0;padding:0;border-radius:var(--radius);overflow:hidden;background:#ddd;aspect-ratio:4/3;grid-column:span 2}
+.shot:first-child{grid-column:span 4;grid-row:span 2;aspect-ratio:auto}
+.gallery.n1 .shot:first-child{grid-column:span 6;aspect-ratio:16/8}
+.gallery.n2 .shot{grid-column:span 3;grid-row:auto;aspect-ratio:4/3}
+.shot img{width:100%;height:100%;object-fit:cover;display:block;transition:transform .4s}
+.shot:hover img{transform:scale(1.035)}
+.shot .cap{position:absolute;left:0;right:0;bottom:0;padding:26px 14px 11px;background:linear-gradient(180deg,transparent,rgba(0,0,0,.7));color:#fff;text-align:left;font-weight:600;font-size:15px}
+
+.phases{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+.phase{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:16px 16px 14px;position:relative}
+.phase .n{font:800 13px "Barlow Condensed";letter-spacing:.12em;color:var(--text-2);text-transform:uppercase}
+.phase h3{margin:2px 0 4px;font-size:22px;line-height:1.1}
+.phase .when{font-size:13px;color:var(--text-2);min-height:20px}
+.meter{height:7px;border-radius:9px;background:var(--line);overflow:hidden;margin:12px 0 8px}
+.meter i{display:block;height:100%;background:var(--p);border-radius:9px}
+.pill{display:inline-block;font-size:12px;font-weight:600;padding:3px 9px;border-radius:20px;background:var(--line);color:var(--text-2)}
+.pill.on{background:var(--p-tint);color:var(--p)}
+.pill.done{background:var(--p);color:var(--p-ink)}
+
+.two{display:grid;grid-template-columns:1.25fr 1fr;gap:28px;align-items:start}
+.update{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--p);border-radius:var(--radius);padding:16px 18px;margin-bottom:12px}
+.update .d{font-size:13px;color:var(--text-2);font-weight:600}
+.update h3{margin:2px 0 6px;font-size:22px}
+.update p{margin:0;white-space:pre-wrap}
+.docs{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden}
+.doc{display:flex;gap:14px;align-items:center;padding:14px 16px;border-top:1px solid var(--line);text-decoration:none}
+.doc:first-child{border-top:0}
+.doc:hover{background:var(--p-tint)}
+.doc .ic{width:42px;height:50px;border-radius:6px;background:var(--p);color:var(--p-ink);display:grid;place-items:center;font:800 12px "Barlow Condensed";letter-spacing:.06em;flex:none;position:relative}
+.doc .ic::after{content:"";position:absolute;top:0;right:0;border-style:solid;border-width:0 11px 11px 0;border-color:transparent var(--bg) transparent transparent}
+.doc .t{font-weight:600;line-height:1.25}
+.doc .m{font-size:13px;color:var(--text-2)}
+.doc .go{margin-left:auto;font-size:14px;color:var(--p);font-weight:600;white-space:nowrap}
+.empty{color:var(--text-2);background:var(--card);border:1px dashed var(--line);border-radius:var(--radius);padding:22px;text-align:center}
+
+.contact{margin-top:46px;background:var(--p);color:var(--p-ink);border-radius:var(--radius);padding:26px 28px;display:flex;flex-wrap:wrap;gap:18px 40px;align-items:center;position:relative;overflow:hidden}
+.contact::after{content:"";position:absolute;right:0;top:0;bottom:0;width:10px;background:var(--s)}
+.contact h2{margin:0;font-size:28px;text-transform:uppercase}
+.contact .who{font-size:18px;font-weight:600}
+.contact a{text-decoration:none;border-bottom:1px solid rgba(255,255,255,.45)}
+footer{text-align:center;color:var(--text-2);font-size:13px;padding:30px 20px 40px}
+footer b{color:var(--text)}
+
+/* lightbox */
+#lb{position:fixed;inset:0;z-index:50;background:rgba(10,10,12,.93);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:20px}
+#lb img{max-width:100%;max-height:80vh;border-radius:8px;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+#lb .cap{color:#fff;margin-top:14px;text-align:center;max-width:800px}
+#lb .cap b{display:block;font:700 22px "Barlow Condensed";text-transform:uppercase}
+#lb .x,#lb .nav{position:absolute;background:rgba(255,255,255,.12);color:#fff;border:0;border-radius:50%;width:46px;height:46px;font-size:22px}
+#lb .x{top:16px;right:16px}
+#lb .prev{left:16px;top:50%}
+#lb .next{right:16px;top:50%}
+
+@media (max-width:860px){
+  #login{grid-template-columns:1fr}
+  .brand-side{padding:40px 20px 46px}
+  .logo-disc{width:130px;height:130px;padding:18px}
+  .brand-side h1{font-size:34px;margin-top:20px}
+  .two{grid-template-columns:1fr}
+  .topbar nav a{display:none}
+  .gallery{grid-template-columns:1fr 1fr}
+  .shot,.shot:first-child,.gallery.n2 .shot{grid-column:span 1;grid-row:auto;aspect-ratio:4/3}
+  .shot:first-child,.gallery.n1 .shot:first-child{grid-column:span 2;aspect-ratio:16/10}
+  .hero{min-height:360px}
+  .hero .shade{background:linear-gradient(180deg,rgba(0,0,0,.3),rgba(0,0,0,.8))}
+  .topbar .org{font-size:16px}
+  main,.hero .in,.topbar .in{padding-left:16px;padding-right:16px}
+}
+</style>
+</head>
+<body>
+<div id="loading"><div class="spin"></div></div>
+
+<div id="login" class="hide">
+  <div class="brand-side">
+    <div class="logo-disc" id="l-logo"></div>
+    <h1 id="l-org"></h1>
+    <div class="sub" id="l-title"></div>
+  </div>
+  <div class="form-side">
+    <form class="form" id="l-form" autocomplete="on">
+      <div class="eyebrow">Private project page</div>
+      <h2>Welcome</h2>
+      <p class="lead">Sign in with the username and password Field Source gave you.</p>
+      <div class="err hide" id="l-err"></div>
+      <label for="l-user">Username</label>
+      <input id="l-user" name="username" autocomplete="username" autocapitalize="none" required>
+      <label for="l-pass">Password</label>
+      <input id="l-pass" name="password" type="password" autocomplete="current-password" required>
+      <button class="btn block" id="l-btn" type="submit">Sign in</button>
+      <div class="fineprint">Trouble signing in? Contact your Field Source project manager.</div>
+    </form>
+  </div>
+</div>
+
+<div id="page" class="hide"></div>
+<div id="unavailable" class="hide" style="min-height:100vh;display:grid;place-items:center;text-align:center;padding:24px">
+  <div><h1 class="cond" style="font-size:40px;margin:0 0 6px;text-transform:uppercase">Page not available</h1>
+  <p style="color:var(--text-2);margin:0">Check the link you were sent, or contact your Field Source project manager.</p></div>
+</div>
+
+<script>
+(function(){
+const API = '/.netlify/functions/client-portal';
+const qs = new URLSearchParams(location.search);
+const slug = (location.pathname.match(/\/portal\/([a-z0-9-]+)/i) || [])[1] || qs.get('s') || '';
+const previewToken = qs.get('preview');
+const KEY = 'fs-portal-' + slug;
+const $ = id => document.getElementById(id);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const store = { get(){ try{ return localStorage.getItem(KEY); }catch(e){ return null; } }, set(v){ try{ v ? localStorage.setItem(KEY, v) : localStorage.removeItem(KEY); }catch(e){} } };
+const show = id => ['loading','login','page','unavailable'].forEach(x => $(x).classList.toggle('hide', x !== id));
+
+async function call(body){
+  const r = await fetch(API, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
+  const d = await r.json().catch(() => ({}));
+  if(!r.ok){ const e = new Error(d.error || 'Something went wrong.'); e.status = r.status; throw e; }
+  return d;
+}
+
+// ---- colors from the school's logo (set by staff in the tracker) ----
+function hexRgb(h){ h = String(h||'').replace('#',''); if(h.length===3) h = h.split('').map(c=>c+c).join(''); const n = parseInt(h,16); return isNaN(n) || h.length!==6 ? null : [n>>16&255, n>>8&255, n&255]; }
+const toHex = a => '#' + a.map(v => Math.max(0,Math.min(255,Math.round(v))).toString(16).padStart(2,'0')).join('');
+const lum = ([r,g,b]) => { const f = v => { v/=255; return v<=.03928 ? v/12.92 : Math.pow((v+.055)/1.055, 2.4); }; return .2126*f(r)+.7152*f(g)+.0722*f(b); };
+const mix = (a,b,t) => a.map((v,i) => v+(b[i]-v)*t);
+function applyColors(c){
+  c = c || {};
+  let p = hexRgb(c.primary) || [31,78,140], s = hexRgb(c.secondary) || [200,162,60];
+  if(lum(p) > .5){ const t = p; p = s; s = t; }          // keep the darker color for big surfaces
+  if(lum(p) > .35) p = mix(p, [0,0,0], .35);           // too light for white text → darken
+  const root = document.documentElement.style;
+  root.setProperty('--p', toHex(p));
+  root.setProperty('--p-dark', toHex(mix(p,[0,0,0],.35)));
+  root.setProperty('--p-ink', '#fff');
+  root.setProperty('--p-tint', toHex(mix(p,[255,255,255],.9)));
+  root.setProperty('--s', toHex(s));
+  root.setProperty('--s-ink', lum(s) > .4 ? '#1a1a1a' : '#fff');
+  const meta = document.querySelector('meta[name=theme-color]') || Object.assign(document.head.appendChild(document.createElement('meta')), {name:'theme-color'});
+  meta.content = toHex(p);
+}
+const initials = name => esc(String(name||'').split(/\s+/).filter(w => /^[A-Za-z]/.test(w) && !/^(of|the|and|&)$/i.test(w)).slice(0,3).map(w=>w[0].toUpperCase()).join('') || 'FS');
+const logoHtml = (url, org) => url ? `<img src="${esc(url)}" alt="${esc(org)} logo">` : `<span class="initials">${initials(org)}</span>`;
+const fmtDate = d => { if(!d) return ''; const x = new Date(d + 'T12:00:00'); return isNaN(x) ? '' : x.toLocaleDateString('en-US', {month:'short', day:'numeric', year:'numeric'}); };
+const fmtSize = n => !n ? '' : n > 1048576 ? (n/1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n/1024)) + ' KB';
+const ext = (name, mime) => ((String(name||'').match(/\.([a-z0-9]{1,4})$/i) || [])[1] || (String(mime||'').split('/')[1] || 'file')).toUpperCase().slice(0,4);
+
+// ---- sign-in ----
+async function showLogin(msg){
+  try{
+    const b = await call({ action:'brand', slug });
+    applyColors(b.colors);
+    document.title = (b.org_name || 'Project') + ' · Project Page';
+    $('l-logo').innerHTML = logoHtml(b.logo_url, b.org_name);
+    $('l-org').textContent = b.org_name || '';
+    $('l-title').textContent = b.title || '';
+    if(msg){ $('l-err').textContent = msg; $('l-err').classList.remove('hide'); }
+    show('login'); $('l-user').focus();
+  }catch(e){ show('unavailable'); }
+}
+$('l-form').addEventListener('submit', async ev => {
+  ev.preventDefault();
+  const btn = $('l-btn'); btn.disabled = true; btn.textContent = 'Signing in…'; $('l-err').classList.add('hide');
+  try{
+    const r = await call({ action:'login', slug, username: $('l-user').value, password: $('l-pass').value });
+    store.set(r.token); $('l-pass').value = '';
+    await load(r.token);
+  }catch(e){ $('l-err').textContent = e.message; $('l-err').classList.remove('hide'); }
+  btn.disabled = false; btn.textContent = 'Sign in';
+});
+
+// ---- the page ----
+let shots = [], lbAt = 0;
+function render(d){
+  const P = d.portal; applyColors(P.colors);
+  document.title = (P.title || 'Project') + ' · ' + (P.org_name || 'Project Page');
+  shots = d.renderings.filter(r => r.url);
+  const hero = shots[0];
+  const has = { r: shots.length, t: d.timeline.length, u: d.updates.length, d: d.documents.length };
+  const nav = [has.r && ['renderings','Renderings'], has.t && ['schedule','Schedule'], (has.u||has.d) && ['updates', has.u ? 'Updates' : 'Documents'], has.u && has.d && ['documents','Documents'], ['contact','Contact']].filter(Boolean);
+  $('page').innerHTML = `
+    ${d.preview ? `<div class="preview-bar"><b>Preview</b> — this is what the client sees. Only published items appear.</div>` : ''}
+    <header class="topbar"><div class="in">
+      <div class="mini-logo">${logoHtml(P.logo_url, P.org_name)}</div>
+      <div class="org">${esc(P.org_name)}</div>
+      <nav>${nav.map(([id,t]) => `<a href="#${id}">${t}</a>`).join('')}${d.preview ? '' : '<button class="out" id="signout">Sign out</button>'}</nav>
+    </div></header>
+    <div class="hero ${hero ? '' : 'noimg'}">
+      ${hero ? `<div class="img" style="background-image:url('${esc(hero.url)}')"></div>` : ''}<div class="shade"></div>
+      <div class="in">
+        <span class="tag">Project page</span>
+        <h1>${esc(P.title)}</h1>
+        ${P.welcome ? `<p>${esc(P.welcome)}</p>` : ''}
+      </div>
+    </div>
+    <main>
+      ${has.r ? `<section id="renderings">
+        <div class="sec-head"><h2>Renderings</h2><span class="bar"></span><span class="count">${shots.length} image${shots.length>1?'s':''}</span></div>
+        <div class="gallery n${Math.min(shots.length,3)}">${shots.map((s,i) => `<button class="shot" data-i="${i}"><img loading="lazy" src="${esc(s.url)}" alt="${esc(s.title||'Rendering')}">${s.title ? `<span class="cap">${esc(s.title)}</span>` : ''}</button>`).join('')}</div>
+      </section>` : ''}
+      ${has.t ? `<section id="schedule">
+        <div class="sec-head"><h2>Schedule</h2><span class="bar"></span></div>
+        <div class="phases">${d.timeline.map((ph,i) => `<div class="phase">
+          <div class="n">Phase ${i+1}</div><h3>${esc(ph.title)}</h3>
+          <div class="when">${ph.start || ph.end ? esc([fmtDate(ph.start), fmtDate(ph.end)].filter(Boolean).join(' – ')) : ''}</div>
+          <div class="meter"><i style="width:${ph.pct}%"></i></div>
+          <span class="pill ${ph.status==='Complete'?'done':ph.status==='In progress'?'on':''}">${ph.status}${ph.status==='In progress' && ph.pct ? ' · ' + ph.pct + '%' : ''}</span>
+        </div>`).join('')}</div>
+      </section>` : ''}
+      ${(has.u || has.d) ? `<section id="updates"><div class="${has.u && has.d ? 'two' : ''}">
+        ${has.u ? `<div>
+          <div class="sec-head"><h2>Updates</h2><span class="bar"></span></div>
+          ${d.updates.map(u => `<div class="update"><div class="d">${esc(fmtDate(u.date))}</div>${u.title ? `<h3>${esc(u.title)}</h3>` : ''}<p>${esc(u.body)}</p></div>`).join('')}
+        </div>` : ''}
+        ${has.d ? `<div id="documents">
+          <div class="sec-head"><h2>Documents</h2><span class="bar"></span></div>
+          <div class="docs">${d.documents.map(x => `<a class="doc" href="${esc(x.url||'#')}" target="_blank" rel="noopener">
+            <span class="ic">${esc(ext(x.file_name, x.mime))}</span>
+            <span><div class="t">${esc(x.title)}</div><div class="m">${esc([fmtDate(x.date), fmtSize(x.size), x.caption].filter(Boolean).join(' · '))}</div></span>
+            <span class="go">Open ↗</span></a>`).join('')}</div>
+        </div>` : ''}
+      </div></section>` : ''}
+      ${!has.r && !has.t && !has.u && !has.d ? `<section><div class="empty">Nothing has been posted yet. Check back soon.</div></section>` : ''}
+      <div class="contact" id="contact">
+        <h2>Questions?</h2>
+        <div><div class="who">${esc(P.contact.name || 'Field Source')}</div>
+        <div>${[P.contact.email && `<a href="mailto:${esc(P.contact.email)}">${esc(P.contact.email)}</a>`, P.contact.phone && `<a href="tel:${esc(String(P.contact.phone).replace(/[^\d+]/g,''))}">${esc(P.contact.phone)}</a>`].filter(Boolean).join(' &nbsp;·&nbsp; ') || 'Reach out to your Field Source project manager.'}</div></div>
+      </div>
+    </main>
+    <footer>Prepared for ${esc(P.org_name)} by <b>Field Source</b></footer>`;
+  $('page').querySelectorAll('.shot').forEach(b => b.onclick = () => openLb(+b.dataset.i));
+  const so = $('signout'); if(so) so.onclick = () => { store.set(null); showLogin(); };
+  show('page');
+}
+async function load(token){
+  try{ render(await call({ action:'content', token })); }
+  catch(e){ if(previewToken){ show('unavailable'); return; } store.set(null); showLogin(e.status === 401 ? e.message : ''); }
+}
+
+// ---- lightbox ----
+function openLb(i){
+  lbAt = (i + shots.length) % shots.length; const s = shots[lbAt];
+  let lb = $('lb'); if(!lb){ lb = document.createElement('div'); lb.id = 'lb'; document.body.appendChild(lb); lb.onclick = e => { if(e.target === lb) closeLb(); }; }
+  lb.innerHTML = `<button class="x" aria-label="Close">✕</button>${shots.length>1 ? '<button class="nav prev" aria-label="Previous">‹</button><button class="nav next" aria-label="Next">›</button>' : ''}
+    <img src="${esc(s.url)}" alt="${esc(s.title||'Rendering')}"><div class="cap">${s.title ? `<b>${esc(s.title)}</b>` : ''}${esc(s.caption||'')}</div>`;
+  lb.querySelector('.x').onclick = closeLb;
+  if(shots.length>1){ lb.querySelector('.prev').onclick = () => openLb(lbAt-1); lb.querySelector('.next').onclick = () => openLb(lbAt+1); }
+  document.body.style.overflow = 'hidden';
+}
+function closeLb(){ const lb = $('lb'); if(lb) lb.remove(); document.body.style.overflow = ''; }
+document.addEventListener('keydown', e => { if(!$('lb')) return; if(e.key==='Escape') closeLb(); if(e.key==='ArrowLeft') openLb(lbAt-1); if(e.key==='ArrowRight') openLb(lbAt+1); });
+
+// ---- start ----
+if(!slug){ show('unavailable'); }
+else if(previewToken){ load(previewToken); }
+else { const t = store.get(); t ? load(t) : showLogin(); }
+})();
+</script>
+</body>
+</html>

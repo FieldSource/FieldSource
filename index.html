@@ -8882,8 +8882,8 @@ function renderEstimates(){
       const overdue = e.estDueDate && e.estDueDate < today && e.status!=='Estimate In Progress';
       html += `<div onclick="openEstimateDetail('${e.id}')" style="display:grid;grid-template-columns:2fr 100px 110px 100px 100px 110px 70px 70px 50px;gap:0;padding:12px 14px;border-bottom:1px solid var(--border);cursor:pointer;align-items:start">
         <div>
-          <div style="font-size:13px;font-weight:600;color:var(--text)">${e.projectName}</div>
-          ${(e.qbNumber||e.client)?`<div style="font-size:11px;color:var(--text-3);margin-top:2px">${e.qbNumber?`Est #${e.qbNumber}`:(e.qbId?'<span style="color:#b45309;font-weight:600">No estimate # yet</span>':'')}${(e.qbNumber||e.qbId)&&e.client?' · ':''}${e.client}${e.qbStatus?` · QB ${e.qbStatus}`:''}</div>`:''}
+          <div style="font-size:13px;font-weight:600;color:var(--text)">${e.qbNumber?`<span style="display:inline-block;background:var(--green-dark,#1b5e20);color:#fff;border-radius:5px;padding:1px 7px;margin-right:6px;font-size:12px;font-weight:800;font-family:'DM Mono',monospace;vertical-align:1px">#${e.qbNumber}</span>`:''}${e.projectName}</div>
+          ${(e.qbNumber||e.client||e.qbId)?`<div style="font-size:11px;color:var(--text-3);margin-top:2px">${(!e.qbNumber&&e.qbId)?'<span style="color:#b45309;font-weight:600">No estimate # yet</span>':''}${(!e.qbNumber&&e.qbId)&&e.client?' · ':''}${e.client}${e.qbStatus?` · QB ${e.qbStatus}`:''}</div>`:''}
           ${e.scope?`<div style="font-size:11px;color:var(--text-2);margin-top:2px">${e.scope}</div>`:''}
           ${e.notes?`<div style="font-size:11px;color:var(--text-3);margin-top:2px;font-style:italic">${e.notes}</div>`:''}
           ${estQuickButtons(e, true)}
@@ -9004,8 +9004,10 @@ function openEstimateDetail(id){
   let body = `
     <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px">
       <div>
+        ${e.qbNumber?`<div onclick="navigator.clipboard.writeText('${escEst(e.qbNumber)}');if(typeof pmToast==='function')pmToast('Copied estimate #${escEst(e.qbNumber)}')" title="QuickBooks estimate number (click to copy)" style="display:inline-flex;align-items:baseline;gap:6px;background:var(--green-dark,#1b5e20);color:#fff;border-radius:8px;padding:4px 11px;margin-bottom:6px;cursor:pointer"><span style="font-size:10px;font-weight:700;letter-spacing:.6px;opacity:.85">QB ESTIMATE</span><span style="font-size:18px;font-weight:800;font-family:'DM Mono',monospace">#${escEst(e.qbNumber)}</span></div>`
+          :(e.qbId?`<div style="display:inline-block;background:#fef3c7;color:#92400e;border-radius:8px;padding:4px 11px;margin-bottom:6px;font-size:12px;font-weight:700">No estimate # in QuickBooks yet</div>`:'')}
         <div class="sheet-title" style="margin-bottom:2px">${escEst(e.projectName)}</div>
-        <div style="font-size:12px;color:var(--text-3)">${[e.qbNumber?`Est #${escEst(e.qbNumber)}`:(e.qbId?'<span style="color:#b45309">No estimate # in QuickBooks</span>':''),escEst(e.client),e.qbStatus?`QB ${escEst(e.qbStatus)}`:''].filter(Boolean).join(' · ')||'Entered manually'}</div>
+        <div style="font-size:12px;color:var(--text-3)">${[escEst(e.client),e.qbStatus?`QuickBooks status: ${escEst(e.qbStatus)}`:''].filter(Boolean).join(' · ')||'Entered manually'}</div>
       </div>
       <div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">
         <span style="font-size:11px;font-weight:600;padding:3px 10px;border-radius:99px;background:${sc.bg};color:${sc.text};white-space:nowrap">${escEst(e.status)}</span>
@@ -12130,7 +12132,7 @@ async function qqPdf(final){
     fill(DK); doc.rect(0,H-24,W,24,'F'); fill(P); doc.rect(0,H-27,W,3,'F');
     ink([255,255,255]); font(false,8);
     doc.text('Field Source  |  Sports Field Design-Build, Construction and Consulting', M, H-9);
-    doc.text(email, W-M, H-9, {align:'right'});
+    doc.text([qq.docNumber?`Quote #${qq.docNumber}`:'DRAFT', email].filter(Boolean).join('  |  '), W-M, H-9, {align:'right'});
   }
   let y;
   function newPage(){ doc.addPage(); chrome(); y = 40; }
@@ -12145,6 +12147,10 @@ async function qqPdf(final){
   else { ink(GREY); font(true,11); doc.text('FIELD SOURCE', W-M, top+46, {align:'right'}); }
   const tx = M + lw + 17;
   ink(INK); font(true,25); doc.text('QUOTE', tx-1, top+38);
+  // the QuickBooks estimate number, so the client's copy matches QuickBooks
+  const qw = doc.getTextWidth('QUOTE');
+  if(qq.docNumber){ ink(P); font(true,19); doc.text(`#${qq.docNumber}`, tx-1+qw+10, top+38); }
+  else { doc.setTextColor(185,28,28); font(true,11); doc.text('DRAFT · not yet in QuickBooks', tx-1+qw+10, top+37); }
   ink(P); font(true,10.5);
   const tl = doc.splitTextToSize(String(d.title||'').toUpperCase(), W-M-tx-120);
   doc.text(tl, tx, top+55);
@@ -12158,7 +12164,7 @@ async function qqPdf(final){
   // parties
   y += 18;
   const today = new Date().toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric'});
-  const details = [ ...(qq.docNumber?[`Quote No. ${qq.docNumber}`]:[]), today, ...(d.service_period?['Service period:', d.service_period]:[]) ];
+  const details = [ qq.docNumber?`Quote No. ${qq.docNumber}`:'Quote No. (draft)', today, ...(d.service_period?['Service period:', d.service_period]:[]) ];
   const blocks = [
     ['PREPARED FOR', [d.contact_name, d.contact_title, d.client, d.street, d.city_line].filter(Boolean)],
     ['PREPARED BY', [qq.preparedBy, 'Field Source', 'Dublin, Ohio', email].filter(Boolean)],

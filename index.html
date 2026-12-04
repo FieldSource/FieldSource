@@ -5922,7 +5922,7 @@ const PM_OWNERS = [
   { name:'Ryan',   email:'ryan@fieldsourceohio.com' },
   { name:'Brian',  email:'brian@fieldsourceohio.com' },
   { name:'Wes',    email:'wes@fieldsourceohio.com' },
-  { name:'Robert', email:'', limited:true },   // add Robert's tracker login email here. limited: sees only My Work and Projects in Design, no fees
+  { name:'Robert', email:'gilpin@fieldsourceohio.com', limited:true },   // limited: in Design sees only My Work and Projects, no fees or budgets
   { name:'Jake',   email:'jake@fieldsourceohio.com' },
 ];
 // Who does the work: Field Source, the client, or a subcontractor/vendor.
@@ -18675,6 +18675,7 @@ const USER_DISPLAY_NAMES = {
   'dan@fieldsourceohio.com': 'Dan Trubisky',
   'brandon@fieldsourceohio.com': 'Brandon Stith',
   'wes@fieldsourceohio.com': 'Wes Ganobcik',
+  'gilpin@fieldsourceohio.com': 'Robert Gilpin',
   'moore@fieldsourceohio.com': 'Brandon Moore',
   'greg@fieldsourceohio.com': 'Greg',
   'jake@fieldsourceohio.com': 'Jake',
@@ -18738,6 +18739,15 @@ async function doLogin(){
     else { localStorage.removeItem('fs_remember_until'); localStorage.setItem('fs_remember_pref','0'); }
     try{ localStorage.setItem('fs_last_email', (document.getElementById('login-email').value||'').trim()); }catch(e){}
     gmailAskAfterSignIn = true;   // typed-in sign-in (not a page refresh): offer to connect Gmail if it isn't
+    if(currentUser.user_metadata && currentUser.user_metadata.must_change_password){
+      // New account with a temporary password: choose your own before going in
+      resetAccessToken = currentToken; window.__firstPw = true;
+      ['fs_token','fs_refresh','fs_user'].forEach(k=>localStorage.removeItem(k));   // a reload goes back to sign-in until they've picked one
+      document.getElementById('login-screen').style.display='none';
+      document.getElementById('reset-screen').style.display='flex';
+      const sub = document.querySelector('#reset-screen .login-logo-sub'); if(sub) sub.textContent = 'Welcome! Choose your own password';
+      return;
+    }
     showApp();
   } catch(e){
     errEl.textContent = 'Connection error. Please try again.';
@@ -18768,7 +18778,7 @@ function showApp(){
   document.getElementById('app-body').style.display = '';
   // Set user name in header
   const name = currentUser.email.split('@')[0];
-  const display = name.charAt(0).toUpperCase() + name.slice(1);
+  const display = currentUser.email.toLowerCase()==='gilpin@fieldsourceohio.com' ? 'Robert' : name.charAt(0).toUpperCase() + name.slice(1);
   document.getElementById('header-user-name').textContent = display;
   // Hide Add Job button for non-admins
   const ajb = document.getElementById('add-job-btn');
@@ -18832,7 +18842,7 @@ function showApp(){
     loadInvoices().then(()=>updateApprovalBell());
     startPolling();
     // Default portal based on user
-    if(userEmail==='brian@fieldsourceohio.com'){
+    if(userEmail==='brian@fieldsourceohio.com' || pmLimited()){
       setPortal('consulting');
     } else if(userEmail==='gibson@fieldsourceohio.com'){
       setPortal('bizops');
@@ -19186,11 +19196,11 @@ async function doResetPassword(){
         'Authorization': 'Bearer ' + resetAccessToken,
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify({ password: pw })
+      body: JSON.stringify({ password: pw, data: { must_change_password: false } })
     });
     const data = await res.json();
     if(!res.ok || data.error){
-      errEl.textContent = data.message || data.error_description || 'Failed to update password.';
+      errEl.textContent = data.message || data.msg || data.error_description || 'Failed to update password.';
       btn.disabled=false; btn.textContent='Set new password';
       return;
     }
@@ -19203,6 +19213,7 @@ async function doResetPassword(){
     localStorage.setItem('fs_token', currentToken);
     localStorage.setItem('fs_user', JSON.stringify(currentUser));
     localStorage.setItem('fs_login_at', String(Date.now()));
+    if(window.__firstPw && refreshToken){ localStorage.setItem('fs_refresh', refreshToken); window.__firstPw = false; }
     resetAccessToken = null;
     history.replaceState(null, '', window.location.pathname);
     setTimeout(()=>{ document.getElementById('reset-screen').style.display='none'; showApp(); }, 1200);

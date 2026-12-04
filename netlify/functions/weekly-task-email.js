@@ -16,15 +16,15 @@ const SUPABASE_URL = 'https://pldlvtlbgxizbppaliag.supabase.co';
 const SB_KEY = process.env.SUPABASE_SERVICE_KEY;
 const TRACKER_URL = 'https://fieldsourcetracker.netlify.app';
 const SENDERS = ['jake@fieldsourceohio.com', 'ryan@fieldsourceohio.com'];
-// Design team: same list as PM_OWNERS in index.html (tasks are stored by first name). Robert has no tracker email yet.
+// Design team: same list as PM_OWNERS in index.html (tasks are stored by first name).
 const DESIGN = [
   { name: 'Ryan', email: 'ryan@fieldsourceohio.com' },
   { name: 'Brian', email: 'brian@fieldsourceohio.com' },
   { name: 'Wes', email: 'wes@fieldsourceohio.com' },
-  { name: 'Robert', email: '' },
+  { name: 'Robert', email: 'gilpin@fieldsourceohio.com' },
   { name: 'Jake', email: 'jake@fieldsourceohio.com' },
 ];
-const NAMES = { 'jake@fieldsourceohio.com': 'Jake', 'ryan@fieldsourceohio.com': 'Ryan', 'brian@fieldsourceohio.com': 'Brian', 'wes@fieldsourceohio.com': 'Wes',
+const NAMES = { 'jake@fieldsourceohio.com': 'Jake', 'ryan@fieldsourceohio.com': 'Ryan', 'brian@fieldsourceohio.com': 'Brian', 'wes@fieldsourceohio.com': 'Wes', 'gilpin@fieldsourceohio.com': 'Robert',
   'matt@fieldsourceohio.com': 'Matt', 'gibson@fieldsourceohio.com': 'Ali', 'haller@fieldsourceohio.com': 'Dan', 'luanne@fieldsourceohio.com': 'Luanne' };
 const ALI = 'gibson@fieldsourceohio.com';
 const SEES_ALL_INVOICES = 'jake@fieldsourceohio.com';

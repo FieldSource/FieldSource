@@ -5,8 +5,8 @@
 const SUPABASE_URL = 'https://pldlvtlbgxizbppaliag.supabase.co';
 const SB_KEY = process.env.SUPABASE_SERVICE_KEY;
 const SITE = process.env.URL || 'https://fieldsourcetracker.netlify.app';
-// Same people as PM_OWNERS in the tracker. Add Robert's email here once he has a login.
-const PEOPLE = { Ryan: 'ryan@fieldsourceohio.com', Brian: 'brian@fieldsourceohio.com', Wes: 'wes@fieldsourceohio.com', Jake: 'jake@fieldsourceohio.com', Robert: '' };
+// Same people as PM_OWNERS in the tracker.
+const PEOPLE = { Ryan: 'ryan@fieldsourceohio.com', Brian: 'brian@fieldsourceohio.com', Wes: 'wes@fieldsourceohio.com', Jake: 'jake@fieldsourceohio.com', Robert: 'gilpin@fieldsourceohio.com' };
 
 const json = (code, obj) => ({ statusCode: code, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }, body: JSON.stringify(obj) });
 async function sb(method, path, body) {

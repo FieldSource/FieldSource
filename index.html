@@ -8778,7 +8778,17 @@ const ESTIMATE_STATUS_COLORS = {
   'Declined':             {bg:'#f3f4f6',text:'#6b7280'},
 };
 
+// Billed so far on an approved estimate: from linked QuickBooks invoices, else QuickBooks' unbilled balance
+function estRowBilling(e){
+  if(estIsDead(e) || !(e.qbStatus==='Accepted' || e.qbStatus==='Closed' || ['Approved','Scheduled','In Progress','Complete','Completed'].includes(e.status))) return null;
+  const contract = Number(e.amount)||0;
+  if(e.qbNumber && typeof qbInvLoaded!=='undefined' && qbInvLoaded){ const b = estimateBilling(e); return { billed:b.billed, contract, left:contract-b.billed, owed:b.open }; }
+  if(e.unbilledBalance!=null) return { billed:Math.max(0,contract-e.unbilledBalance), contract, left:e.unbilledBalance, owed:0 };
+  return null;
+}
+var estInvKick = false;
 function renderEstimates(){
+  if(!estInvKick && typeof loadQbInvoices==='function' && typeof qbInvLoaded!=='undefined' && !qbInvLoaded){ estInvKick = true; loadQbInvoices().then(()=>{ if(view==='estimates') renderEstimates(); }).catch(()=>{}); }
   const userEmail = (currentUser&&currentUser.email||'').toLowerCase();
   const canEdit = ['jake@fieldsourceohio.com','ryan@fieldsourceohio.com','matt@fieldsourceohio.com','haller@fieldsourceohio.com'].includes(userEmail);
 
@@ -8810,6 +8820,7 @@ function renderEstimates(){
       case 'days': { const d=parseFloat(e.days); return isNaN(d)?null:d; }
       case 'proposal': return e.proposalNeeded?1:0;
       case 'tips': return e.tips?1:0;
+      case 'billed': { const b = estRowBilling(e); return b ? b.left : null; }
     }
     return null;
   };
@@ -8858,7 +8869,7 @@ function renderEstimates(){
     <span style="font-size:12px;color:var(--text-3)">to</span>
     <input type="date" value="${estimateCreatedTo}" onchange="estimateCreatedTo=this.value;renderEstimates()" style="font-size:12px;padding:4px 8px;border:1px solid var(--border-2);border-radius:var(--radius-sm);background:var(--bg)">
     ${(estimateCreatedFrom||estimateCreatedTo)?`<button onclick="estimateCreatedFrom='';estimateCreatedTo='';renderEstimates()" class="site-chip" style="padding:4px 10px">Clear</button>`:''}
-    <span style="font-size:12px;color:var(--text-3);margin-left:auto">${filtered.length} of ${estimates.length} · <b style="color:var(--text)">${fmtEstMoney(filtered.reduce((t,e)=>t+(e.amount||0),0))}</b></span>
+    <span style="font-size:12px;color:var(--text-3);margin-left:auto">${filtered.length} of ${estimates.length} · <b style="color:var(--text)">${fmtEstMoney(filtered.reduce((t,e)=>t+(e.amount||0),0))}</b>${(()=>{ const left = filtered.reduce((t,e)=>{ const b = estRowBilling(e); return t + (b ? Math.max(0,b.left) : 0); },0); return left>0.5?` · <b style="color:var(--text)">${fmtEstMoney(left)}</b> left to bill`:''; })()}</span>
   </div>`;
 
   if(!filtered.length){
@@ -8867,10 +8878,11 @@ function renderEstimates(){
     html += `<div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden">`;
 
     // Header
-    html += `<div style="display:grid;grid-template-columns:2fr 100px 110px 100px 100px 110px 70px 70px 50px;gap:0;padding:10px 14px;background:var(--accent);border-bottom:1px solid var(--border)">
+    html += `<div style="display:grid;grid-template-columns:2fr 100px 110px 150px 100px 100px 110px 70px 70px 50px;gap:0;padding:10px 14px;background:var(--accent);border-bottom:1px solid var(--border)">
       <div onclick="sortEstimatesBy('name')" title="Sort by Project" style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:var(--text-2);cursor:pointer;user-select:none;${estimateSortBy==='name'?'color:var(--text)':''}">Project${estimateSortBy==='name'?(estimateSortDir==='asc'?' ▲':' ▼'):''}</div>
       <div onclick="sortEstimatesBy('type')" title="Sort by Type" style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:var(--text-2);cursor:pointer;user-select:none;${estimateSortBy==='type'?'color:var(--text)':''}">Type${estimateSortBy==='type'?(estimateSortDir==='asc'?' ▲':' ▼'):''}</div>
       <div onclick="sortEstimatesBy('amount')" title="Sort by Amount" style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:var(--text-2);cursor:pointer;user-select:none;${estimateSortBy==='amount'?'color:var(--text)':''}">Amount${estimateSortBy==='amount'?(estimateSortDir==='asc'?' ▲':' ▼'):''}</div>
+      <div onclick="sortEstimatesBy('billed')" title="Sort by amount left to bill" style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:var(--text-2);cursor:pointer;user-select:none;${estimateSortBy==='billed'?'color:var(--text)':''}">Billed${estimateSortBy==='billed'?(estimateSortDir==='asc'?' ▲':' ▼'):''}</div>
       <div onclick="sortEstimatesBy('created')" title="Sort by Created" style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:var(--text-2);cursor:pointer;user-select:none;${estimateSortBy==='created'?'color:var(--text)':''}">Created${estimateSortBy==='created'?(estimateSortDir==='asc'?' ▲':' ▼'):''}</div>
       <div onclick="sortEstimatesBy('due')" title="Sort by Due Date" style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:var(--text-2);cursor:pointer;user-select:none;${estimateSortBy==='due'?'color:var(--text)':''}">Due Date${estimateSortBy==='due'?(estimateSortDir==='asc'?' ▲':' ▼'):''}</div>
       <div onclick="sortEstimatesBy('status')" title="Sort by Status" style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:var(--text-2);cursor:pointer;user-select:none;${estimateSortBy==='status'?'color:var(--text)':''}">Status${estimateSortBy==='status'?(estimateSortDir==='asc'?' ▲':' ▼'):''}</div>
@@ -8882,7 +8894,7 @@ function renderEstimates(){
     filtered.forEach(e=>{
       const sc = ESTIMATE_STATUS_COLORS[e.status]||{bg:'#f1f5f9',text:'#475569'};
       const overdue = e.estDueDate && e.estDueDate < today && e.status!=='Estimate In Progress';
-      html += `<div onclick="openEstimateDetail('${e.id}')" style="display:grid;grid-template-columns:2fr 100px 110px 100px 100px 110px 70px 70px 50px;gap:0;padding:12px 14px;border-bottom:1px solid var(--border);cursor:pointer;align-items:start">
+      html += `<div onclick="openEstimateDetail('${e.id}')" style="display:grid;grid-template-columns:2fr 100px 110px 150px 100px 100px 110px 70px 70px 50px;gap:0;padding:12px 14px;border-bottom:1px solid var(--border);cursor:pointer;align-items:start">
         <div>
           <div style="font-size:13px;font-weight:600;color:var(--text)">${e.qbNumber?`<span style="display:inline-block;background:var(--green-dark,#1b5e20);color:#fff;border-radius:5px;padding:1px 7px;margin-right:6px;font-size:12px;font-weight:800;font-family:'DM Mono',monospace;vertical-align:1px">#${e.qbNumber}</span>`:''}${e.projectName}</div>
           ${(e.qbNumber||e.client||e.qbId)?`<div style="font-size:11px;color:var(--text-3);margin-top:2px">${(!e.qbNumber&&e.qbId)?'<span style="color:#b45309;font-weight:600">No estimate # yet</span>':''}${(!e.qbNumber&&e.qbId)&&e.client?' · ':''}${e.client}${e.qbStatus?` · QB ${e.qbStatus}`:''}</div>`:''}
@@ -8893,10 +8905,12 @@ function renderEstimates(){
         <div style="font-size:12px;color:var(--text-2)">${e.type}</div>
         <div style="font-size:12px;color:var(--text)">
           <div style="font-weight:600">${e.amount!=null?fmtEstMoney(e.amount):'<span style="color:var(--text-3);font-weight:400">—</span>'}</div>
-          ${(()=>{ if(!qbInvLoaded || !e.qbNumber) return e.unbilledBalance!=null&&e.qbStatus==='Accepted'&&!estIsDead(e)?`<div style="font-size:10px;color:var(--text-3)">${fmtEstMoney(e.unbilledBalance)} unbilled</div>`:'';
-             const b = estimateBilling(e); if(!b.inv.length) return '';
-             return `<div style="font-size:10px;color:${b.billed>b.contract+0.5&&b.contract?'#dc2626':'var(--text-3)'}">${b.contract?Math.round(b.pct)+'% billed':fmtEstMoney(b.billed)+' billed'}${b.open>0.005?` · <span style="color:#1d4ed8">${fmtEstMoney(b.open)} owed</span>`:''}</div>`; })()}
         </div>
+        <div style="font-size:12px;color:var(--text)">${(()=>{ const b = estRowBilling(e); if(!b) return '<span style="color:var(--text-3)">—</span>';
+          const pct = b.contract ? Math.min(100, Math.max(0, b.billed/b.contract*100)) : 0, over = b.billed > b.contract + 0.5 && b.contract;
+          return `<div style="font-weight:600;${over?'color:#dc2626':''}">${fmtEstMoney(b.billed)} <span style="font-weight:400;color:var(--text-3)">of ${fmtEstMoney(b.contract)}</span></div>
+            <div style="height:4px;background:var(--border);border-radius:3px;margin:4px 0 3px;overflow:hidden"><div style="height:100%;width:${pct}%;background:${over?'#dc2626':pct>=99.5?'#16a34a':'#2563eb'}"></div></div>
+            <div style="font-size:10px;color:${b.left>0.5?'var(--text-2)':'var(--text-3)'}">${b.left>0.5?`${fmtEstMoney(b.left)} left to bill`:over?'Billed over estimate':'Fully billed'}${b.owed>0.005?` · <span style="color:#1d4ed8">${fmtEstMoney(b.owed)} owed</span>`:''}</div>`; })()}</div>
         <div style="font-size:12px;color:var(--text-2)">${e.createdDate||'—'}</div>
         <div style="font-size:12px;color:${overdue?'#dc2626':'var(--text-2)'};font-weight:${overdue?'600':'400'}">${e.estDueDate||'TBD'}</div>
         <div><span style="font-size:11px;font-weight:600;padding:2px 8px;border-radius:99px;background:${sc.bg};color:${sc.text}">${e.status}</span></div>
@@ -8915,7 +8929,7 @@ function renderEstimates(){
 // (A–Z for text, soonest due first, newest/largest first for created and amount).
 function sortEstimatesBy(key){
   if(estimateSortBy===key) estimateSortDir = estimateSortDir==='asc'?'desc':'asc';
-  else { estimateSortBy = key; estimateSortDir = ['amount','created','proposal','tips'].includes(key)?'desc':'asc'; }
+  else { estimateSortBy = key; estimateSortDir = ['amount','created','proposal','tips','billed'].includes(key)?'desc':'asc'; }
   renderEstimates();
 }
 

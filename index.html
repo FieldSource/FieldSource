@@ -492,7 +492,7 @@ main{padding:12px 16px 100px}
     <button class="vtab" data-pm="overview" onclick="pmShow('overview')">Overview</button>
     <button class="vtab" data-pm="mywork" onclick="pmShow('mywork')">My Work</button>
     <button class="vtab" data-pm="projects" onclick="pmShow('projects')">Projects</button>
-    <button class="vtab" data-pm="team" onclick="pmShow('team')">Team</button>
+    <button class="vtab" data-pm="team" onclick="pmShow('team')">Directory</button>
     <button class="vtab" data-pm="calendar" onclick="pmShow('calendar')">Calendar</button>
     <button class="vtab" data-pm="timeline" onclick="pmShow('timeline')">Timeline</button>
     <button class="vtab" data-pm="workload" onclick="pmShow('workload')">Workload</button>
@@ -539,7 +539,9 @@ main{padding:12px 16px 100px}
 const CRM_USERS = ['jake@fieldsourceohio.com'];
 const CRM_STAGES = [['Lead',10],['Qualified',25],['Site visit / scoping',40],['Proposal sent',60],['Board approval pending',80],['Won',100],['Lost',0]];
 const CRM_OPEN = ['Lead','Qualified','Site visit / scoping','Proposal sent','Board approval pending'];
-const CRM_TYPES = ['School district','School','Park district','Municipality','College','Youth / boosters','Contractor / partner','Other'];
+const CRM_TYPES = ['School district','School','Park district','Municipality','College','Youth / boosters','Contractor / partner','Consultant / engineer','Subcontractor','Vendor / supplier','Other'];
+// Consultants, subs and vendors live in the same directory (Design and Vendors use it) but stay out of Pipeline lists unless they have a deal or you filter to their type
+const CRM_DIR_ONLY = ['Consultant / engineer','Subcontractor','Vendor / supplier'];
 const CRM_ROLES = ['Superintendent','Athletic director','Facilities / operations','Treasurer / business manager','Board member','Principal','Coach','Parks director','Owner / executive','Project manager','Other'];
 const CRM_KINDS = { Call:'📞', Visit:'🚗', Email:'✉️', Meeting:'👥', Note:'📝' };
 const CRM_SOURCES = ['Existing client','Referral','Trade show / conference','Cold outreach','Inbound (they called us)','Partner / contractor','Bid board','Old pipeline','Other'];
@@ -575,7 +577,8 @@ async function crmLoad(){
   const [orgs,contacts,opps,ints,dates,files] = await Promise.all([
     g('crm_orgs?select=*&order=name.asc'), g('crm_contacts?select=*&order=name.asc'), g('crm_opps?select=*&order=created_at.desc'),
     g('crm_interactions?select=*&order=happened_on.desc,created_at.desc'), g('crm_dates?select=*&order=on_date.asc'), g('crm_files?select=*&order=created_at.desc')]);
-  Object.assign(crm, { orgs:orgs||[], contacts:contacts||[], opps:opps||[], ints:ints||[], dates:dates||[], files:files||[], loaded:true });
+  const decisions = await g('pm_decisions?opp_id=not.is.null&select=*&order=decided_on.asc').catch(()=>[]);
+  Object.assign(crm, { orgs:orgs||[], contacts:contacts||[], opps:opps||[], ints:ints||[], dates:dates||[], files:files||[], decisions:decisions||[], loaded:true });
   await crmMakeRenewals();
 }
 // Yearly work: CRM_RENEW_AHEAD days before a won opportunity's renewal date, add next year's as a Lead (once).
@@ -656,7 +659,7 @@ function crmOppCard(o){
 // ---------- Organizations ----------
 function crmOrgsHtml(){
   const q = crm.q.trim().toLowerCase();
-  const rows = crm.orgs.filter(o=>!o.archived && (!crm.type || o.type===crm.type) && (!q || o.name.toLowerCase().includes(q) || crm.contacts.some(c=>c.org_id===o.id && (c.name||'').toLowerCase().includes(q))))
+  const rows = crm.orgs.filter(o=>!o.archived && (!crm.type || o.type===crm.type) && (crm.type || !CRM_DIR_ONLY.includes(o.type) || crm.opps.some(x=>x.org_id===o.id)) && (!q || o.name.toLowerCase().includes(q) || crm.contacts.some(c=>c.org_id===o.id && (c.name||'').toLowerCase().includes(q))))
     .map(o=>{ const li = crmLastInt(o.id), opn = crm.opps.filter(x=>x.org_id===o.id && crmIsOpen(x)); return { o, li, opn, openVal: opn.reduce((s,x)=>s+(Number(x.value)||0),0) }; })
     .sort((a,b)=>(b.opn.length?1:0)-(a.opn.length?1:0) || String(b.li?.happened_on||'').localeCompare(String(a.li?.happened_on||'')) || a.o.name.localeCompare(b.o.name));
   const td = 'padding:8px;border-bottom:1px solid var(--border);font-size:13px;vertical-align:top';
@@ -970,6 +973,10 @@ function crmEditOpp(id, orgId){
     ${id?`<div style="margin-top:18px;border-top:1px solid var(--border);padding-top:12px">
       ${crmH('Interactions about this', crmBtn('📝 Log',`crmLog('${o.org_id}','${id}')`,true))}${crmIntsHtml(ints)}
       <div style="margin-top:14px">${crmH('Proposals, contracts and files', crmBtn('📎 Upload',`crmUpload('${o.org_id}','${id}')`))}${crmFilesHtml(files)}</div>
+      <div style="margin-top:14px">${crmH('Decisions the client made', crmBtn('+ Decision',`crmAddDecision('${id}')`))}${crmOppDecisionsHtml(id)}</div>
+      ${o.status==='Won' ? `<div style="margin-top:14px;padding:10px;border-radius:8px;background:#f0fdf4;border:1px solid #bbf7d0;font-size:13px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        ${o.project_id ? `<span>🎨 This job has a design project.</span><button class="btn-cancel" onclick="crmClose();pm._goto='${o.project_id}';setPortal('consulting')">Open it</button>`
+          : `<span>🎨 Won. Hand it to the design team: makes the project with the client contacts, notes, files and decisions.</span><button class="btn-save" onclick="crmMakeProject('${id}')">Create design project</button>`}</div>` : ''}
       <div style="margin-top:14px">${crmH('Dates', crmBtn('+ Date',`crmEditDate('${o.org_id}','${id}')`))}${dates.map(d=>`<div style="font-size:13px;padding:4px 0">📅 <b>${crmFmt(d.on_date,true)}</b> · ${crmEsc(d.title)} <span style="color:var(--text-3)">${crmEsc(d.kind)}</span></div>`).join('')||'<div style="font-size:13px;color:var(--text-3)">e.g. the board meeting where this gets approved</div>'}</div>
       <div style="font-size:11px;color:var(--text-3);margin-top:12px">Added ${crmFmt(o.created_at,true)}${crmWho(o.created_by)?' by '+crmEsc(crmWho(o.created_by)):o.created_by==='renewal'?' automatically as a renewal':o.created_by==='import'?' from the old pipeline':''}</div></div>`:''}`, true);
   const st = document.getElementById('crm-p-status'), lost = ()=>document.getElementById('crm-p-lostbox').style.display = st.value==='Lost'?'':'none';
@@ -989,7 +996,13 @@ async function crmSaveOpp(id){
   if(status==='Won' && (!prev || prev.status!=='Won')) row.won_at = crmToday();
   if(row.renews_yearly && !row.renewal_date) return crmErr('Add the renewal date, or uncheck "Renews every year".');
   crmBusy();
-  try{ if(id) await sbFetch('PATCH',`/rest/v1/crm_opps?id=eq.${id}`, row); else await sbFetch('POST','/rest/v1/crm_opps',{ ...row, org_id:org.id, created_by:crmMe() }); await crmAfterSave(); }
+  try{
+    let oppId = id;
+    if(id) await sbFetch('PATCH',`/rest/v1/crm_opps?id=eq.${id}`, row); else { const r = await sbFetch('POST','/rest/v1/crm_opps',{ ...row, org_id:org.id, created_by:crmMe() }); oppId = r && r[0] && r[0].id; }
+    await crmAfterSave();
+    const now = crmOpp(oppId);
+    if(now && status==='Won' && (!prev || prev.status!=='Won') && !now.project_id && confirm(`🎉 Won! Create the design project for "${now.title}" now?\n\nIt brings over the client contacts, the scope, value and start date, every logged call/visit, the files and any decisions. (You can also do it later from this opportunity.)`)) await crmMakeProject(oppId);
+  }
   catch(e){ crmErr('Could not save: '+e.message); }
 }
 async function crmDeleteOpp(id){ if(!confirm('Delete this opportunity? Its logged interactions stay on the organization. If it just fell through, set the status to Lost instead.')) return;
@@ -4000,7 +4013,7 @@ function setPortal(portal){
     Promise.all([loadInvApproval(),loadInvoices()]).then(()=>setView('inv-approval'));
   }
   else if(portal==='consulting'){
-    loadConsulting().then(()=>pmShow(pmMe() ? 'mywork' : 'overview'));
+    loadConsulting().then(()=>{ if(pm._goto){ pm.sel = pm._goto; pm._goto = null; pmShow('projects'); } else pmShow(pmMe() ? 'mywork' : 'overview'); });
   }
   else if(portal==='pipeline'){
     if(!canPipeline()){ setPortal('tracker'); return; }
@@ -4244,7 +4257,8 @@ async function pmLoad(force){
     pm.projects = p||[]; pm.items = i||[]; pm.templates = t||[]; pm.closures = c||[]; pm.files = f||[]; pm.notes = (await notesQ)||[]; pm.decisions = (await decQ)||[]; pm.questions = (await qQ)||[]; pm.time = (await tQ)||[]; pm.submittals = (await sQ)||[]; pm.drawings = (await dwQ)||[]; pm.people = (await peQ)||[]; pm.reports = (await rpQ)||[];
     pm.loaded = true; pm.error = '';
     // Load new features
-    await Promise.all([pmLoadTeamMembers(), pmLoadCoordinationItems(), pmLoadDesignDeliverables()]);
+    await Promise.all([pmLoadTeamMembers(), pmLoadCoordinationItems(), pmLoadDesignDeliverables(), pmLoadDirectory()]);
+    pm.items = pm.items.filter(pmCanSee);
     if(!pm.sel || !pmProject(pm.sel)){ const first = pm.projects.find(x=>x.status!=='Complete'); pm.sel = first ? first.id : (pm.projects[0]||{}).id || null; }
   }catch(e){
     pm.error = /does not exist|relation|PGRST/i.test(e.message) ? 'setup' : e.message;
@@ -4278,6 +4292,9 @@ async function pmLoadDesignDeliverables(){
 }
 
 function pmTeamMember(id){ return pm.teamMembers.find(t=>t.id===id); }
+// "Just for me" tasks: only the person who made it / owns it / does it sees it. Jake sees everything.
+function pmIsBoss(){ return ((currentUser&&currentUser.email)||'').toLowerCase()==='jake@fieldsourceohio.com'; }
+function pmCanSee(it){ if(!it.private || pmIsBoss()) return true; const me = pmMe(); return !!me && (it.owner===me || it.assigned_to===me || it.assigned_by===me); }
 function pmTeamMembersForProject(projectId){ return pm.projectTeam.filter(pt=>pt.project_id===projectId).map(pt=>pmTeamMember(pt.team_member_id)).filter(Boolean); }
 // Who a coordination item belongs to: the person it's assigned to, or whoever added it.
 function pmCiWho(c){ if(c.assigned_to) return c.assigned_to; const e=(c.created_by||'').toLowerCase(); const o=PM_OWNERS.find(o=>o.email && o.email.toLowerCase()===e); return o ? o.name : ''; }
@@ -4285,8 +4302,449 @@ function pmCoordinationForProject(projectId){ return pm.coordinationItems.filter
 function pmDesignForProject(projectId){ return pm.designDeliverables.filter(d=>d.project_id===projectId); }
 function pmTeamMemberDocs(teamMemberId){ return pm.teamMemberDocs.filter(d=>d.team_member_id===teamMemberId); }
 
+// ═════════════════════════════════════════════════════════════════════════════
+// DIRECTORY · PROJECT TEAM · PROJECT LOG  (Brian's feedback, Dec 4)
+// One list of organizations and people (crm_orgs / crm_contacts) used by Pipeline, Design and Vendors.
+// Enter someone once; pick them everywhere. Pipeline deals, notes and files stay Pipeline-only.
+// ═════════════════════════════════════════════════════════════════════════════
+const DIR_TYPES = ['School district','School','Park district','Municipality','College','Youth / boosters','Consultant / engineer','Subcontractor','Vendor / supplier','Contractor / partner','Other'];
+const DIR_GROUPS = [
+  ['clients','Clients', t=>['School district','School','Park district','Municipality','College','Youth / boosters'].includes(t)],
+  ['consultants','Consultants & engineers', t=>t==='Consultant / engineer'],
+  ['subs','Subcontractors', t=>t==='Subcontractor' || t==='Contractor / partner'],
+  ['vendors','Vendors & suppliers', t=>t==='Vendor / supplier'],
+  ['other','Other', t=>!t || t==='Other'],
+];
+const DIR_SIDES = { client:'Client', design:'Design team', sub:'Subcontractor', vendor:'Vendor / supplier', other:'Other' };
+const DIR_ARCHIVERS = ['jake@fieldsourceohio.com','gibson@fieldsourceohio.com'];
+const PLOG_KINDS = { visit:['📍','Site visit'], call:['📞','Call'], meeting:['🤝','Meeting'], email:['✉️','Email'], note:['📝','Note'] };
+
+async function pmLoadDirectory(){
+  try{
+    const [o,c,pp,lg,v,vd] = await Promise.all([
+      sbFetch('GET','/rest/v1/crm_orgs?select=id,name,type,city,address,website,phone,vendor_id,archived,archived_reason,archived_by,archived_at&order=name.asc&limit=5000'),
+      sbFetch('GET','/rest/v1/crm_contacts?select=id,org_id,name,title,role,email,phone,archived&order=name.asc&limit=10000'),
+      sbFetch('GET','/rest/v1/project_people?select=*&order=created_at.asc'),
+      sbFetch('GET','/rest/v1/pm_log?select=*&order=happened_on.desc,created_at.desc&limit=3000'),
+      sbFetch('GET','/rest/v1/vendors?select=id,name,needs_w9,needs_coi,needs_bwc,archived&limit=2000').catch(()=>[]),
+      sbFetch('GET','/rest/v1/vendor_docs?select=vendor_id,kind,expires_on,created_at&limit=5000').catch(()=>[]),
+    ]);
+    pm.dir = { orgs:o||[], contacts:c||[], vendors:v||[], vdocs:vd||[] };
+    pm.pteam = pp||[]; pm.log = lg||[];
+  }catch(e){ console.warn('directory', e); pm.dir = pm.dir || { orgs:[], contacts:[], vendors:[], vdocs:[] }; pm.pteam = pm.pteam||[]; pm.log = pm.log||[]; }
+}
+const dirOrg = id=>(pm.dir&&pm.dir.orgs||[]).find(o=>o.id===id);
+const dirContact = id=>(pm.dir&&pm.dir.contacts||[]).find(c=>c.id===id);
+const dirGroupOf = t=>(DIR_GROUPS.find(g=>g[2](t))||DIR_GROUPS[4])[0];
+const dirCanArchive = ()=>DIR_ARCHIVERS.includes(((currentUser&&currentUser.email)||'').toLowerCase());
+const dirMe = ()=>pmMe() || ((currentUser&&currentUser.email)||'').split('@')[0];
+const dirLabel = (pp)=>{ const c = pp.contact_id && dirContact(pp.contact_id), o = dirOrg(pp.org_id || (c&&c.org_id)); return c ? `${c.name}${o?' · '+o.name:''}` : (o?o.name:'(removed)'); };
+const dirShort = (orgId, contactId)=>{ const c = contactId && dirContact(contactId), o = dirOrg(orgId || (c&&c.org_id)); return c ? c.name + (o?` (${o.name})`:'') : (o?o.name:''); };
+
+// Paperwork (W-9 / COI / BWC) for an organization that's on the Vendors list
+function dirPaperwork(o){
+  const v = o && o.vendor_id && pm.dir.vendors.find(x=>x.id===o.vendor_id); if(!v) return null;
+  const today = pmToday(), have = k=>pm.dir.vdocs.some(d=>d.vendor_id===v.id && d.kind===k && (!d.expires_on || d.expires_on>=today));
+  return [['w9','W-9',v.needs_w9],['coi','COI',v.needs_coi],['bwc','BWC',v.needs_bwc]].filter(x=>x[2]).map(([k,l])=>({ label:l, ok:have(k) }));
+}
+const dirPaperChips = o=>{ const p = dirPaperwork(o); return p&&p.length ? p.map(x=>`<span class="pm-chip" style="background:${x.ok?'#dcfce7;color:#166534':'#fef3c7;color:#92400e'}" title="${x.ok?'On file':'Still needed'}">${x.ok?'✓':'⏳'} ${x.label}</span>`).join('') : ''; };
+
+// Every project an organization (or one of its people) is on
+function dirProjectsFor(orgId, contactId){
+  const ids = new Set();
+  pm.pteam.forEach(pp=>{ if((contactId && pp.contact_id===contactId) || (!contactId && (pp.org_id===orgId || (pp.contact_id && (dirContact(pp.contact_id)||{}).org_id===orgId)))) ids.add(pp.project_id); });
+  pm.coordinationItems.forEach(ci=>{ if((contactId && ci.with_contact_id===contactId) || (!contactId && (ci.with_org_id===orgId || (ci.with_contact_id && (dirContact(ci.with_contact_id)||{}).org_id===orgId)))) ids.add(ci.project_id); });
+  if(!contactId) pm.projects.forEach(p=>{ if(p.org_id===orgId) ids.add(p.id); });
+  return [...ids].map(pmProject).filter(Boolean);
+}
+
+// ── Directory tab ──
+function pmDirectoryHtml(){
+  pm._dirf = pm._dirf || { q:'', group:'', archived:false };
+  const f = pm._dirf, q = f.q.toLowerCase();
+  const orgs = pm.dir.orgs.filter(o=>(f.archived ? o.archived : !o.archived) && (!f.group || dirGroupOf(o.type)===f.group)
+    && (!q || o.name.toLowerCase().includes(q) || pm.dir.contacts.some(c=>c.org_id===o.id && !c.archived && (c.name||'').toLowerCase().includes(q))));
+  const counts = Object.fromEntries(DIR_GROUPS.map(([k])=>[k, pm.dir.orgs.filter(o=>!o.archived && dirGroupOf(o.type)===k).length]));
+  const chip = (k,l)=>`<button class="pm-btn" style="${f.group===k?'background:var(--green-dark,#1b5e20);color:#fff;border-color:transparent':''}" onclick="pm._dirf.group='${k}';pmRender()">${l}${k?` <span style="opacity:.7">${counts[k]}</span>`:''}</button>`;
+  const shown = orgs.slice(0, 400);
+  return `<div class="pm-narrow" style="max-width:1100px">
+    <div class="pm-card" style="margin-bottom:12px">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <div><div style="font-size:18px;font-weight:700">👥 Directory</div>
+          <div style="font-size:12px;color:var(--text-3)">Every client, consultant, sub and vendor, entered once and picked everywhere: project teams, coordination, Pipeline and Vendors.</div></div>
+        <div style="margin-left:auto;display:flex;gap:6px"><button class="pm-btn primary" onclick="dirEditOrg()">+ Organization</button></div>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;align-items:center">
+        ${chip('','All')}${DIR_GROUPS.map(([k,l])=>chip(k,l)).join('')}
+        <input class="pm-in" style="flex:1;min-width:200px" placeholder="Search names or people…" value="${pmEsc(f.q)}" oninput="pm._dirf.q=this.value;clearTimeout(pm._dirT);pm._dirT=setTimeout(()=>{pmRender();const i=document.getElementById('dir-q');if(i){i.focus();i.setSelectionRange(i.value.length,i.value.length)}},250)" id="dir-q">
+        <label style="font-size:12px;display:flex;gap:4px;align-items:center"><input type="checkbox" ${f.archived?'checked':''} onchange="pm._dirf.archived=this.checked;pmRender()"> Archived</label>
+      </div>
+    </div>
+    <div class="pm-card" style="padding:0;overflow:hidden">
+      ${shown.map(o=>{ const ppl = pm.dir.contacts.filter(c=>c.org_id===o.id && !c.archived), projs = dirProjectsFor(o.id);
+        return `<div class="pm-row" style="padding:9px 12px;cursor:pointer;align-items:flex-start" onclick="dirOpenOrg('${o.id}')">
+          <div style="flex:1;min-width:0"><div style="font-weight:600">${pmEsc(o.name)}</div>
+            <div style="font-size:11px;color:var(--text-3)">${pmEsc(o.type||'Other')}${o.city?' · '+pmEsc(o.city):''}${ppl.length?' · '+ppl.slice(0,3).map(c=>pmEsc(c.name)).join(', ')+(ppl.length>3?` +${ppl.length-3}`:''):''}${o.archived&&o.archived_reason?' · archived: '+pmEsc(o.archived_reason):''}</div></div>
+          <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end">${dirPaperChips(o)}${projs.length?`<span class="pm-chip" title="${pmEsc(projs.map(p=>p.name).join(', '))}">📁 ${projs.length} project${projs.length===1?'':'s'}</span>`:''}</div>
+        </div>`; }).join('') || `<div style="padding:16px;font-size:13px;color:var(--text-3)">Nothing matches.</div>`}
+      ${orgs.length>shown.length?`<div style="padding:10px 12px;font-size:12px;color:var(--text-3)">Showing ${shown.length} of ${orgs.length}. Search to narrow it down.</div>`:''}
+    </div>
+  </div>`;
+}
+
+function dirOpenOrg(id){
+  const o = dirOrg(id); if(!o) return;
+  const ppl = pm.dir.contacts.filter(c=>c.org_id===id && !c.archived), projs = dirProjectsFor(id);
+  const logs = pm.log.filter(l=>l.org_id===id || (l.project_id && projs.some(p=>p.id===l.project_id))).slice(0,15);
+  const paper = dirPaperwork(o);
+  pmModal(`<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">
+      <div><div class="sheet-title" style="margin-bottom:2px">${pmEsc(o.name)}</div>
+        <div style="font-size:13px;color:var(--text-2)">${pmEsc(o.type||'Other')}${o.city?' · '+pmEsc(o.city):''}${o.phone?` · <a href="tel:${pmEsc(o.phone)}">${pmEsc(o.phone)}</a>`:''}${o.website?` · <a href="${pmEsc(/^https?:/.test(o.website)?o.website:'https://'+o.website)}" target="_blank" rel="noopener">website</a>`:''}</div>
+        ${o.address?`<div style="font-size:12px;color:var(--text-3)">${pmEsc(o.address)}</div>`:''}
+        ${o.archived?`<div style="font-size:12px;color:#92400e;margin-top:4px">Archived${o.archived_reason?': '+pmEsc(o.archived_reason):''}${o.archived_by?' · by '+pmEsc(o.archived_by.split('@')[0]):''}</div>`:''}</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
+        <button class="pm-btn" onclick="dirEditOrg('${id}')">Edit</button>
+        ${dirCanArchive()?`<button class="pm-btn" onclick="dirArchiveOrg('${id}',${!o.archived})">${o.archived?'Restore':'Archive'}</button>`:''}
+        <button class="pm-btn" onclick="document.getElementById('pm-overlay').remove()">✕</button></div>
+    </div>
+    ${paper?`<div style="margin-top:10px;padding:8px 10px;background:var(--bg);border-radius:8px;font-size:13px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b>Paperwork</b> ${paper.length?dirPaperChips(o):'<span style="color:var(--text-3)">nothing required</span>'} <span style="font-size:11px;color:var(--text-3)">kept up to date by Ali on the Vendors tab</span></div>`
+      :(['Consultant / engineer','Subcontractor','Vendor / supplier'].includes(o.type)?`<div style="margin-top:10px;font-size:12px;color:var(--text-3)">Not on the Vendors list yet, so nobody is tracking their W-9/COI. <a style="cursor:pointer;color:var(--green-dark)" onclick="dirAddToVendors('${id}')">Add to Vendors</a></div>`:'')}
+    <div style="display:flex;justify-content:space-between;align-items:center;margin:14px 0 6px"><b style="font-size:13px">People</b><button class="pm-btn" onclick="dirEditContact('${id}')">+ Person</button></div>
+    ${ppl.map(c=>`<div class="pm-row" style="padding:6px 4px;cursor:pointer" onclick="dirOpenContact('${c.id}')"><span style="flex:1"><b>${pmEsc(c.name)}</b>${c.title||c.role?` <span style="color:var(--text-3);font-size:12px">${pmEsc([c.title,c.role].filter(Boolean).join(' · '))}</span>`:''}</span>
+      <span style="font-size:12px;color:var(--text-2)">${c.phone?pmEsc(c.phone):''}${c.phone&&c.email?' · ':''}${c.email?pmEsc(c.email):''}</span></div>`).join('') || '<div style="font-size:12px;color:var(--text-3)">No people yet.</div>'}
+    <b style="font-size:13px;display:block;margin:14px 0 6px">Projects</b>
+    ${projs.map(p=>`<div class="pm-row" style="padding:5px 4px;cursor:pointer" onclick="document.getElementById('pm-overlay').remove();pm.sel='${p.id}';pmShow('projects')"><span class="pm-dot" style="background:${pmEsc(p.color)}"></span><span style="flex:1">${pmEsc(p.name)}</span><span style="font-size:11px;color:var(--text-3)">${pmEsc(p.status)}</span></div>`).join('') || '<div style="font-size:12px;color:var(--text-3)">Not on any project yet. Add them from a project’s 👥 Team.</div>'}
+    ${logs.length?`<b style="font-size:13px;display:block;margin:14px 0 6px">Recent log</b>${logs.map(plogRow).join('')}`:''}`, 760);
+}
+function dirOpenContact(id){
+  const c = dirContact(id); if(!c) return; const o = dirOrg(c.org_id), projs = dirProjectsFor(null, id);
+  pmModal(`<div class="sheet-title" style="margin-bottom:2px">${pmEsc(c.name)}</div>
+    <div style="font-size:13px;color:var(--text-2)">${pmEsc([c.title,c.role].filter(Boolean).join(' · '))}${o?` · <a style="cursor:pointer;color:var(--green-dark)" onclick="dirOpenOrg('${o.id}')">${pmEsc(o.name)}</a>`:''}</div>
+    <div style="font-size:14px;margin:8px 0">${c.email?`<a href="mailto:${pmEsc(c.email)}">${pmEsc(c.email)}</a>`:''}${c.email&&c.phone?' · ':''}${c.phone?`<a href="tel:${pmEsc(c.phone)}">${pmEsc(c.phone)}</a>`:''}</div>
+    ${o?`<div style="margin-bottom:8px">${dirPaperChips(o)}</div>`:''}
+    <b style="font-size:13px;display:block;margin:10px 0 6px">On these projects</b>
+    ${projs.map(p=>{ const pp = pm.pteam.find(x=>x.project_id===p.id && x.contact_id===id); return `<div class="pm-row" style="padding:5px 4px;cursor:pointer" onclick="document.getElementById('pm-overlay').remove();pm.sel='${p.id}';pmShow('projects')"><span class="pm-dot" style="background:${pmEsc(p.color)}"></span><span style="flex:1">${pmEsc(p.name)}</span><span style="font-size:11px;color:var(--text-3)">${pmEsc(pp&&pp.role_on_project||'')}</span></div>`; }).join('') || '<div style="font-size:12px;color:var(--text-3)">None yet.</div>'}
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px"><button class="pm-btn" onclick="dirEditContact('${c.org_id}','${id}')">Edit</button><button class="pm-btn" onclick="document.getElementById('pm-overlay').remove()">Close</button></div>`, 560);
+}
+function dirEditOrg(id, after){
+  const o = id ? dirOrg(id) : { type:'Consultant / engineer' };
+  pmModal(`<div class="sheet-title">${id?'Edit':'New'} organization</div>
+    <div style="display:grid;grid-template-columns:2fr 1fr;gap:10px">
+      <div><div class="pm-lbl">Name</div><input id="dir-o-name" class="pm-in" value="${pmEsc(o.name||'')}" placeholder="e.g. Harral and Stevenson"></div>
+      <div><div class="pm-lbl">Type</div><select id="dir-o-type" class="pm-in">${DIR_TYPES.map(t=>`<option${(o.type||'Other')===t?' selected':''}>${t}</option>`).join('')}</select></div>
+      <div><div class="pm-lbl">Phone</div><input id="dir-o-phone" class="pm-in" value="${pmEsc(o.phone||'')}"></div>
+      <div><div class="pm-lbl">City</div><input id="dir-o-city" class="pm-in" value="${pmEsc(o.city||'')}"></div>
+      <div><div class="pm-lbl">Website</div><input id="dir-o-web" class="pm-in" value="${pmEsc(o.website||'')}"></div>
+      <div><div class="pm-lbl">Address</div><input id="dir-o-addr" class="pm-in" value="${pmEsc(o.address||'')}"></div>
+    </div>
+    ${id?'':`<label style="display:flex;gap:6px;align-items:center;font-size:13px;margin-top:10px"><input type="checkbox" id="dir-o-vendor" checked> Add to the Vendors list too, so Ali can request their W-9 / COI before the first invoice <span style="font-size:11px;color:var(--text-3)">(consultants, subs and vendors only)</span></label>`}
+    <div id="dir-o-err" style="color:#b91c1c;font-size:12px;margin-top:8px"></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px"><button class="pm-btn" onclick="${id?`dirOpenOrg('${id}')`:"document.getElementById('pm-overlay').remove()"}">Cancel</button><button class="pm-btn primary" onclick="dirSaveOrg(${id?`'${id}'`:'null'}${after?`,'${after}'`:''})">Save</button></div>`, 620);
+  setTimeout(()=>document.getElementById('dir-o-name')?.focus(), 0);
+}
+async function dirSaveOrg(id, after){
+  const g = k=>document.getElementById(k).value.trim(), err = document.getElementById('dir-o-err');
+  const row = { name:g('dir-o-name'), type:g('dir-o-type'), phone:g('dir-o-phone')||null, city:g('dir-o-city')||null, website:g('dir-o-web')||null, address:g('dir-o-addr')||null, updated_at:new Date().toISOString() };
+  if(!row.name){ err.textContent = 'Add a name.'; return; }
+  if(!id){ const dup = pm.dir.orgs.find(o=>o.name.toLowerCase().replace(/[^a-z0-9]/g,'')===row.name.toLowerCase().replace(/[^a-z0-9]/g,''));
+    if(dup && !confirm(`"${dup.name}" is already in the directory${dup.archived?' (archived)':''}. Add another one anyway?`)){ dirOpenOrg(dup.id); return; } }
+  try{
+    let org;
+    if(id){ await sbFetch('PATCH', `/rest/v1/crm_orgs?id=eq.${id}`, row); org = Object.assign(dirOrg(id), row); }
+    else {
+      const r = await sbFetch('POST','/rest/v1/crm_orgs', { ...row, created_by:(currentUser&&currentUser.email)||'' }); org = r[0]; pm.dir.orgs.push(org);
+      if(document.getElementById('dir-o-vendor')?.checked && ['Consultant / engineer','Subcontractor','Vendor / supplier','Contractor / partner'].includes(row.type)) await dirAddToVendors(org.id, true);
+    }
+    if(after){ const [kind, pid, side] = after.split(':'); if(kind==='team') return dirTeamPicker(pid, side, org.id); }
+    dirOpenOrg(org.id); pmRender();
+  }catch(e){ err.textContent = 'Could not save: '+e.message; }
+}
+async function dirAddToVendors(orgId, quiet){
+  const o = dirOrg(orgId); if(!o || o.vendor_id) return;
+  const cat = o.type==='Subcontractor'||o.type==='Contractor / partner' ? 'Subcontractor' : o.type==='Consultant / engineer' ? 'Professional services' : 'Material supplier';
+  try{
+    const c = pm.dir.contacts.find(x=>x.org_id===orgId && !x.archived);
+    const r = await sbFetch('POST','/rest/v1/vendors', { name:o.name, category:cat, needs_w9:true, needs_coi:true, needs_bwc:cat==='Subcontractor', contact_name:c?c.name:null, contact_email:c?c.email:null, contact_phone:o.phone||(c&&c.phone)||null, source:'directory', created_by:(currentUser&&currentUser.email)||'' });
+    const v = r[0]; pm.dir.vendors.push(v);
+    await sbFetch('PATCH', `/rest/v1/crm_orgs?id=eq.${orgId}`, { vendor_id:v.id }); o.vendor_id = v.id;
+    if(!quiet){ pmToast(`${o.name} added to Vendors`); dirOpenOrg(orgId); }
+  }catch(e){ if(!quiet) alert('Could not add to Vendors: '+e.message); else console.warn(e); }
+}
+async function dirArchiveOrg(id, archive){
+  const o = dirOrg(id); if(!o) return;
+  let reason = null;
+  if(archive){ reason = prompt(`Archive ${o.name}? It disappears from pickers but stays searchable, with its history.\n\nReason (optional):`, ''); if(reason===null) return; }
+  const row = archive ? { archived:true, archived_reason:reason||null, archived_by:(currentUser&&currentUser.email)||'', archived_at:new Date().toISOString() } : { archived:false, archived_reason:null, archived_by:null, archived_at:null };
+  try{ await sbFetch('PATCH', `/rest/v1/crm_orgs?id=eq.${id}`, row); Object.assign(o, row); dirOpenOrg(id); pmRender(); }catch(e){ alert(e.message); }
+}
+function dirEditContact(orgId, id, after){
+  const c = id ? dirContact(id) : {};
+  pmModal(`<div class="sheet-title">${id?'Edit':'New'} person</div>
+    <div style="font-size:12px;color:var(--text-3);margin:-4px 0 10px">${pmEsc((dirOrg(orgId)||{}).name||'')}</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+      <div><div class="pm-lbl">Name</div><input id="dir-c-name" class="pm-in" value="${pmEsc(c.name||'')}"></div>
+      <div><div class="pm-lbl">Title</div><input id="dir-c-title" class="pm-in" value="${pmEsc(c.title||'')}" placeholder="e.g. Civil engineer, Athletic director"></div>
+      <div><div class="pm-lbl">Email</div><input id="dir-c-email" class="pm-in" value="${pmEsc(c.email||'')}"></div>
+      <div><div class="pm-lbl">Phone</div><input id="dir-c-phone" class="pm-in" value="${pmEsc(c.phone||'')}"></div>
+    </div>
+    <div id="dir-c-err" style="color:#b91c1c;font-size:12px;margin-top:8px"></div>
+    <div style="display:flex;justify-content:space-between;gap:8px;margin-top:14px">
+      <div>${id?`<button class="pm-btn" style="color:#b91c1c" onclick="dirRemoveContact('${id}','${orgId}')">Remove</button>`:''}</div>
+      <div style="display:flex;gap:8px"><button class="pm-btn" onclick="dirOpenOrg('${orgId}')">Cancel</button><button class="pm-btn primary" onclick="dirSaveContact('${orgId}',${id?`'${id}'`:'null'}${after?`,'${after}'`:''})">Save</button></div></div>`, 560);
+  setTimeout(()=>document.getElementById('dir-c-name')?.focus(), 0);
+}
+async function dirSaveContact(orgId, id, after){
+  const g = k=>document.getElementById(k).value.trim(), err = document.getElementById('dir-c-err');
+  const row = { name:g('dir-c-name'), title:g('dir-c-title')||null, email:g('dir-c-email')||null, phone:g('dir-c-phone')||null };
+  if(!row.name){ err.textContent = 'Add a name.'; return; }
+  try{
+    let c;
+    if(id){ await sbFetch('PATCH', `/rest/v1/crm_contacts?id=eq.${id}`, row); c = Object.assign(dirContact(id), row); }
+    else { const r = await sbFetch('POST','/rest/v1/crm_contacts', { ...row, org_id:orgId, created_by:(currentUser&&currentUser.email)||'' }); c = r[0]; pm.dir.contacts.push(c); }
+    if(after){ const [kind, pid, side] = after.split(':'); if(kind==='team') return dirTeamPicker(pid, side, orgId); }
+    dirOpenOrg(orgId); pmRender();
+  }catch(e){ err.textContent = 'Could not save: '+e.message; }
+}
+async function dirRemoveContact(id, orgId){
+  if(!confirm('Remove this person from the directory? Projects they were on keep a record.')) return;
+  try{ await sbFetch('PATCH', `/rest/v1/crm_contacts?id=eq.${id}`, { archived:true }); dirContact(id).archived = true; dirOpenOrg(orgId); }catch(e){ alert(e.message); }
+}
+
+// ── Project team (picked from the directory) ──
+function pmProjectTeamHtml(projectId){
+  const rows = pm.pteam.filter(pp=>pp.project_id===projectId);
+  const groups = ['client','design','sub','vendor','other'].map(s=>[s, rows.filter(r=>r.side===s)]).filter(([,l])=>l.length);
+  return `<div style="border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:12px">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <div style="font-weight:600;font-size:14px">👥 Team</div>
+      <div style="display:flex;gap:6px"><button class="pm-btn" style="font-size:11px" onclick="dirTeamPicker('${projectId}','client')">+ Client contact</button><button class="pm-btn" style="font-size:11px" onclick="dirTeamPicker('${projectId}','design')">+ Consultant / sub / vendor</button></div>
+    </div>
+    ${groups.length ? groups.map(([s,l])=>`<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px"><span style="font-size:11px;font-weight:700;color:var(--text-3);text-transform:uppercase;letter-spacing:.4px;min-width:96px">${DIR_SIDES[s]}</span>
+      ${l.map(pp=>`<span class="pm-chip" style="background:var(--bg);border:1px solid var(--border);color:var(--text);padding:3px 8px;cursor:pointer" onclick="${pp.contact_id?`dirOpenContact('${pp.contact_id}')`:`dirOpenOrg('${pp.org_id}')`}" title="${pmEsc(pp.role_on_project||'')}">${pmEsc(dirLabel(pp))}${pp.role_on_project?` <span style="color:var(--text-3)">· ${pmEsc(pp.role_on_project)}</span>`:''}${dirPaperChips(dirOrg(pp.org_id || (dirContact(pp.contact_id)||{}).org_id)).replace(/class="pm-chip"/g,'class="pm-chip" style="margin-left:4px;font-size:10px;padding:0 5px"')}
+        <a onclick="event.stopPropagation();dirTeamRemove('${pp.id}')" title="Take off this project" style="margin-left:4px;color:var(--text-3);cursor:pointer">✕</a></span>`).join('')}</div>`).join('')
+      : `<div style="font-size:12px;color:var(--text-3);margin-top:6px">Nobody added yet. Pick the client contacts, engineers, architects and subs from the directory. They then show up for coordination items and on each person’s card.</div>`}
+  </div>`;
+}
+function dirTeamPicker(projectId, side, focusOrgId){
+  pm._tp = { projectId, side: side==='client'?'client':(side||'design'), q:'', org: focusOrgId||null };
+  dirTeamPickerRender();
+}
+function dirTeamPickerRender(){
+  const t = pm._tp, q = t.q.toLowerCase(), p = pmProject(t.projectId);
+  const want = t.side==='client' ? (o=>dirGroupOf(o.type)==='clients' || dirGroupOf(o.type)==='other') : (o=>dirGroupOf(o.type)!=='clients');
+  let orgs = pm.dir.orgs.filter(o=>!o.archived && (q ? (o.name.toLowerCase().includes(q) || pm.dir.contacts.some(c=>c.org_id===o.id && !c.archived && c.name.toLowerCase().includes(q))) : want(o)));
+  if(!q && t.side==='client' && p && p.client){ const m = orgs.filter(o=>pmLogoNorm(o.name).includes(pmLogoNorm(p.client).trim()) || pmLogoNorm(p.client).includes(pmLogoNorm(o.name).trim())); if(m.length) orgs = [...m, ...orgs.filter(o=>!m.includes(o))]; }
+  const already = new Set(pm.pteam.filter(x=>x.project_id===t.projectId).map(x=>x.contact_id||('o:'+x.org_id)));
+  const org = t.org && dirOrg(t.org);
+  pmModal(`<div style="display:flex;justify-content:space-between;align-items:center"><div class="sheet-title" style="margin:0">Add to ${pmEsc(p?p.name:'project')}</div><button class="pm-btn" onclick="document.getElementById('pm-overlay').remove()">✕</button></div>
+    <div style="display:flex;gap:6px;margin:10px 0;flex-wrap:wrap">
+      <select id="tp-side" class="pm-in" style="width:auto" onchange="pm._tp.side=this.value">${Object.entries(DIR_SIDES).map(([k,l])=>`<option value="${k}"${t.side===k?' selected':''}>As: ${l}</option>`).join('')}</select>
+      <input id="tp-role" class="pm-in" style="flex:1;min-width:160px" placeholder="Role on this project (optional), e.g. Civil engineer" value="${pmEsc(t.role||'')}" oninput="pm._tp.role=this.value">
+    </div>
+    ${org ? `<div style="display:flex;justify-content:space-between;align-items:center"><div><a style="cursor:pointer;color:var(--green-dark);font-size:12px" onclick="pm._tp.org=null;dirTeamPickerRender()">← all organizations</a><div style="font-weight:700;margin-top:4px">${pmEsc(org.name)}</div></div>
+        <button class="pm-btn" onclick="dirEditContact('${org.id}',null,'team:${t.projectId}:'+document.getElementById('tp-side').value)">+ New person here</button></div>
+      <div style="margin-top:8px;max-height:50vh;overflow:auto">
+        ${!already.has('o:'+org.id)?`<div class="pm-row" style="padding:7px 4px;cursor:pointer" onclick="dirTeamAdd('${org.id}',null)"><span style="flex:1">🏢 The whole company <span style="color:var(--text-3);font-size:12px">(no one person)</span></span><span class="pm-btn" style="font-size:11px">Add</span></div>`:''}
+        ${pm.dir.contacts.filter(c=>c.org_id===org.id && !c.archived).map(c=>`<div class="pm-row" style="padding:7px 4px;${already.has(c.id)?'opacity:.5':'cursor:pointer'}" ${already.has(c.id)?'':`onclick="dirTeamAdd('${org.id}','${c.id}')"`}><span style="flex:1"><b>${pmEsc(c.name)}</b> <span style="color:var(--text-3);font-size:12px">${pmEsc(c.title||c.role||'')}</span></span><span style="font-size:11px">${already.has(c.id)?'on the team':'<span class="pm-btn" style="font-size:11px">Add</span>'}</span></div>`).join('')}
+      </div>`
+    : `<input class="pm-in" id="tp-q" placeholder="Search the directory (company or person)…" value="${pmEsc(t.q)}" oninput="pm._tp.q=this.value;clearTimeout(pm._tpT);pm._tpT=setTimeout(()=>{dirTeamPickerRender();const i=document.getElementById('tp-q');i.focus();i.setSelectionRange(i.value.length,i.value.length)},200)">
+      <div style="margin-top:8px;max-height:50vh;overflow:auto">
+        ${orgs.slice(0,60).map(o=>{ const ppl = pm.dir.contacts.filter(c=>c.org_id===o.id && !c.archived); return `<div class="pm-row" style="padding:7px 4px;cursor:pointer" onclick="pm._tp.org='${o.id}';dirTeamPickerRender()"><span style="flex:1"><b>${pmEsc(o.name)}</b> <span style="color:var(--text-3);font-size:12px">${pmEsc(o.type||'')}${ppl.length?' · '+ppl.length+' '+(ppl.length===1?'person':'people'):''}</span></span>${dirPaperChips(o)}<span style="color:var(--text-3)">›</span></div>`; }).join('') || '<div style="font-size:12px;color:var(--text-3);padding:8px 0">No match in the directory.</div>'}
+      </div>
+      <div style="margin-top:10px;font-size:12px">Not in the directory? <a style="cursor:pointer;color:var(--green-dark)" onclick="dirEditOrg(null,'team:${t.projectId}:'+document.getElementById('tp-side').value)">Add a new organization</a></div>`}`, 640);
+  if(!org) setTimeout(()=>document.getElementById('tp-q')?.focus(), 0);
+}
+async function dirTeamAdd(orgId, contactId){
+  const t = pm._tp, side = document.getElementById('tp-side').value, role = document.getElementById('tp-role').value.trim()||null;
+  try{
+    const r = await sbFetch('POST','/rest/v1/project_people', { project_id:t.projectId, org_id:contactId?null:orgId, contact_id:contactId||null, side, role_on_project:role, created_by:(currentUser&&currentUser.email)||'' });
+    pm.pteam.push(r[0]);
+    const p = pmProject(t.projectId);
+    if(side==='client' && p && !p.org_id){ p.org_id = orgId; sbFetch('PATCH', `/rest/v1/pm_projects?id=eq.${p.id}`, { org_id:orgId }).catch(()=>{}); }
+    pmToast(`${dirShort(orgId, contactId)} added to the team`);
+    pm._tp.org = orgId; dirTeamPickerRender(); pmRender();
+  }catch(e){ alert('Could not add: '+e.message); }
+}
+async function dirTeamRemove(id){
+  const pp = pm.pteam.find(x=>x.id===id); if(!pp || !confirm(`Take ${dirLabel(pp)} off this project?`)) return;
+  try{ await sbFetch('DELETE', `/rest/v1/project_people?id=eq.${id}`); pm.pteam = pm.pteam.filter(x=>x.id!==id); pmRender(); }catch(e){ alert(e.message); }
+}
+// Choices for "Coordinating with": the project team first, then anyone in the directory
+function dirWithOptions(projectId, cur){
+  const team = pm.pteam.filter(pp=>pp.project_id===projectId);
+  const opt = (v,l)=>`<option value="${v}"${cur===v?' selected':''}>${pmEsc(l)}</option>`;
+  const teamOpts = team.map(pp=>pp.contact_id ? opt('c:'+pp.contact_id, dirLabel(pp)) : opt('o:'+pp.org_id, dirLabel(pp))).join('');
+  const inTeam = new Set(team.map(pp=>pp.contact_id?'c:'+pp.contact_id:'o:'+pp.org_id));
+  const curExtra = cur && !inTeam.has(cur) ? opt(cur, cur.startsWith('c:') ? dirShort(null, cur.slice(2)) : dirShort(cur.slice(2), null)) : '';
+  return `${teamOpts?`<optgroup label="Project team">${teamOpts}</optgroup>`:''}${curExtra}`;
+}
+const dirWithKey = c=>c.with_contact_id ? 'c:'+c.with_contact_id : c.with_org_id ? 'o:'+c.with_org_id : '';
+const dirWithName = c=>c.with_contact_id ? dirShort(null, c.with_contact_id) : c.with_org_id ? dirShort(c.with_org_id) : ((c.contact_person_id && pmTeamMember(c.contact_person_id)||{}).name||'');
+const dirWithOrgName = c=>{ const ct = c.with_contact_id && dirContact(c.with_contact_id); const o = dirOrg(c.with_org_id || (ct&&ct.org_id)); return o ? o.name : dirWithName(c); };
+
+// ── Project log: visits, calls, meetings, emails, notes ──
+function plogRow(l){
+  const [ic, lab] = PLOG_KINDS[l.kind] || PLOG_KINDS.note, p = l.project_id && pmProject(l.project_id), o = l.org_id && dirOrg(l.org_id);
+  return `<div style="border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:6px">
+    <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start">
+      <div style="min-width:0"><div style="font-size:13px"><b>${ic} ${pmEsc(l.title||lab)}</b> <span style="color:var(--text-3);font-size:12px">${pmFmt(l.happened_on,true)}${l.people?' · '+pmEsc(l.people):''}</span></div>
+        ${l.summary?`<div style="font-size:13px;white-space:pre-wrap;margin-top:3px">${pmEsc(l.summary)}</div>`:''}
+        ${l.file_path?`<div style="margin-top:4px"><a style="cursor:pointer;font-size:12px;color:var(--green-dark)" onclick="plogOpenFile('${l.id}')">📎 ${pmEsc(l.file_name||'attachment')}</a></div>`:''}
+        <div style="font-size:11px;color:var(--text-3);margin-top:3px">${pmEsc(lab)} · logged by ${pmEsc(String(l.created_by||'').split('@')[0]||'—')}${l.source?' · '+pmEsc(l.source):''}${p&&!pm._plogProject?' · '+pmEsc(p.name):''}${o&&pm._plogProject?' · '+pmEsc(o.name):''}</div></div>
+      ${l.created_by===((currentUser&&currentUser.email)||'') || dirCanArchive() ? `<span style="white-space:nowrap"><button class="pm-ic" title="Edit" onclick="plogEdit('${l.project_id||''}','${l.id}')">✎</button></span>` : ''}
+    </div></div>`;
+}
+function plogOpen(projectId){
+  pm._plogProject = projectId; pm._plogKind = pm._plogKind || '';
+  const p = pmProject(projectId), all = pm.log.filter(l=>l.project_id===projectId || (p && p.org_id && !l.project_id && l.org_id===p.org_id));
+  const list = all.filter(l=>!pm._plogKind || l.kind===pm._plogKind);
+  const chip = (k,l)=>`<button class="pm-btn" style="font-size:12px;${pm._plogKind===k?'background:var(--green-dark,#1b5e20);color:#fff;border-color:transparent':''}" onclick="pm._plogKind='${k}';plogOpen('${projectId}')">${l}${k?` ${all.filter(x=>x.kind===k).length||''}`:''}</button>`;
+  pmModal(`<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">
+      <div><div class="sheet-title" style="margin-bottom:2px">🗒 Log</div><div style="font-size:12px;color:var(--text-3)">${pmEsc(p.name)} · site visits, calls, meetings and emails: who, what, when. Notes from the sales side show up here too.</div></div>
+      <div style="display:flex;gap:6px"><button class="pm-btn primary" onclick="plogEdit('${projectId}')">+ Add</button><button class="pm-btn" onclick="document.getElementById('pm-overlay').remove()">✕</button></div></div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0">${chip('','All')}${Object.entries(PLOG_KINDS).map(([k,[ic,l]])=>chip(k, ic+' '+l+(l==='Email'?'s':'s'))).join('')}</div>
+    <div style="max-height:62vh;overflow:auto">${list.map(plogRow).join('') || `<div style="font-size:13px;color:var(--text-3);padding:10px 0">${all.length?'Nothing of this kind yet.':'Nothing logged yet. Keep it short: when, who, what happened, anything someone said that matters.'}</div>`}</div>`, 760);
+}
+function plogEdit(projectId, id){
+  const l = id ? pm.log.find(x=>x.id===id) : { kind: pm._plogKind||'visit', happened_on: pmToday() };
+  const team = projectId ? pm.pteam.filter(pp=>pp.project_id===projectId).map(dirLabel) : [];
+  pmModal(`<div class="sheet-title">${id?'Edit entry':'Add to the log'}</div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">${Object.entries(PLOG_KINDS).map(([k,[ic,lab]])=>`<label style="display:flex;gap:4px;align-items:center;font-size:13px;padding:5px 10px;border:1px solid var(--border-2);border-radius:99px;cursor:pointer"><input type="radio" name="plog-kind" value="${k}" ${l.kind===k?'checked':''}> ${ic} ${lab}</label>`).join('')}</div>
+    <div style="display:grid;grid-template-columns:2fr 1fr;gap:10px">
+      <div><div class="pm-lbl">What (short)</div><input id="plog-title" class="pm-in" value="${pmEsc(l.title||'')}" placeholder="e.g. Site visit: collected survey data"></div>
+      <div><div class="pm-lbl">When</div><input id="plog-date" type="date" class="pm-in" value="${pmEsc(l.happened_on||pmToday())}"></div>
+    </div>
+    <div style="margin-top:10px"><div class="pm-lbl">Who was involved (optional)</div><input id="plog-people" class="pm-in" list="plog-ppl" value="${pmEsc(l.people||'')}" placeholder="e.g. Robert, AD Mike Smith"><datalist id="plog-ppl">${team.map(n=>`<option value="${pmEsc(n)}">`).join('')}</datalist></div>
+    <div style="margin-top:10px"><div class="pm-lbl">Notes: a few bullet points, or paste an email</div><textarea id="plog-sum" class="pm-in" rows="6" placeholder="- Arrived 8:30, surveyed the infield and both dugouts&#10;- AD wants the batting cage moved to the 3rd base side&#10;- Storm drain by the home dugout is cracked">${pmEsc(l.summary||'')}</textarea></div>
+    <div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><label class="pm-btn" style="display:inline-block">📎 Attach a file (email PDF, photo…)<input type="file" id="plog-file" style="display:none" onchange="document.getElementById('plog-fname').textContent=this.files[0]?this.files[0].name:''"></label><span id="plog-fname" style="font-size:12px;color:var(--text-2)">${pmEsc(l.file_name||'')}</span></div>
+    <div id="plog-err" style="color:#b91c1c;font-size:12px;margin-top:8px"></div>
+    <div style="display:flex;justify-content:space-between;gap:8px;margin-top:14px">
+      <div>${id?`<button class="pm-btn" style="color:#b91c1c" onclick="plogDelete('${id}','${projectId}')">Delete</button>`:''}</div>
+      <div style="display:flex;gap:8px"><button class="pm-btn" onclick="${projectId?`plogOpen('${projectId}')`:"document.getElementById('pm-overlay').remove()"}">Cancel</button><button class="pm-btn primary" id="plog-save" onclick="plogSave('${projectId}',${id?`'${id}'`:'null'})">Save</button></div></div>`, 660);
+  setTimeout(()=>document.getElementById('plog-title')?.focus(), 0);
+}
+async function plogSave(projectId, id){
+  const g = k=>document.getElementById(k).value.trim(), err = document.getElementById('plog-err'), btn = document.getElementById('plog-save');
+  const kind = (document.querySelector('input[name="plog-kind"]:checked')||{}).value || 'note';
+  const row = { kind, title:g('plog-title')||null, happened_on:g('plog-date')||pmToday(), people:g('plog-people')||null, summary:g('plog-sum')||null };
+  if(!row.title && !row.summary){ err.textContent = 'Add a short title or some notes.'; return; }
+  btn.disabled = true;
+  try{
+    const file = document.getElementById('plog-file').files[0];
+    if(file){
+      if(typeof ensureFreshToken==='function') await ensureFreshToken();
+      const path = `${projectId||'log'}/log-${Date.now()}-${file.name.replace(/[^\w.\- ]+/g,'_')}`;
+      const up = await fetch(`${SUPABASE_URL}/storage/v1/object/${PM_BUCKET}/${encodeURI(path)}`, { method:'POST', headers:{ Authorization:`Bearer ${sbToken()}`, apikey:SUPABASE_KEY, 'Content-Type': file.type||'application/octet-stream' }, body: await file.arrayBuffer() });
+      if(!up.ok) throw new Error(`${file.name}: ${up.status}`);
+      row.file_path = path; row.file_name = file.name;
+    }
+    const p = projectId && pmProject(projectId);
+    if(id){ await sbFetch('PATCH', `/rest/v1/pm_log?id=eq.${id}`, row); Object.assign(pm.log.find(x=>x.id===id), row); }
+    else { const r = await sbFetch('POST','/rest/v1/pm_log', { ...row, project_id:projectId||null, org_id:(p&&p.org_id)||null, created_by:(currentUser&&currentUser.email)||'' }); pm.log.unshift(r[0]); }
+    if(projectId) plogOpen(projectId); else document.getElementById('pm-overlay').remove();
+    pmRender();
+  }catch(e){ err.textContent = 'Could not save: '+e.message; btn.disabled = false; }
+}
+async function plogDelete(id, projectId){
+  if(!confirm('Delete this log entry?')) return;
+  try{ await sbFetch('DELETE', `/rest/v1/pm_log?id=eq.${id}`); pm.log = pm.log.filter(x=>x.id!==id); plogOpen(projectId); pmRender(); }catch(e){ alert(e.message); }
+}
+async function plogOpenFile(id){
+  const l = pm.log.find(x=>x.id===id); if(!l || !l.file_path) return;
+  const w = window.open('', '_blank');
+  try{ const url = await pmPortalSigned(l.file_path, 600); if(!url) throw new Error('not found'); w.location = url; }catch(e){ w && w.close(); alert('Couldn’t open the file: '+e.message); }
+}
+
+// ── Urgent tasks: email the person today (through my Gmail) ──
+async function pmSendUrgent(it){
+  const to = it.assigned_to || it.owner; if(!to || to===pmMe()) return;
+  try{
+    if(typeof ensureFreshToken==='function') await ensureFreshToken();
+    const r = await fetch('/.netlify/functions/urgent-task-email', { method:'POST', headers:{ 'Content-Type':'application/json', Authorization:'Bearer '+sbToken() }, body: JSON.stringify({ item_id: it.id }) });
+    const d = await r.json().catch(()=>({}));
+    if(!r.ok) throw new Error(d.error || r.status);
+    pmToast(`Urgent: emailed ${to}`);
+  }catch(e){ pmToast(`Couldn’t email ${to}: ${e.message}`); }
+}
+
+// ── Pipeline: Won → design project ──
+async function crmMakeProject(oppId){
+  const o = crmOpp(oppId); if(!o) return;
+  const org = crmOrg(o.org_id) || {};
+  if(o.project_id && pmProject && (pm.projects||[]).some(p=>p.id===o.project_id)){ if(!confirm('This opportunity already has a design project. Make another one?')) return; }
+  try{
+    const color = typeof pmNextColor==='function' ? pmNextColor() : '#2563eb';
+    const pr = await sbFetch('POST','/rest/v1/pm_projects', { name:o.title, client:org.name||null, org_id:o.org_id, opp_id:o.id, status:'Active', kind:'client', color,
+      budget:o.value||null, start_date:o.est_start||null, notes:[o.scope, o.decision_maker?'Decision maker: '+o.decision_maker:'', o.est_end?'Estimated finish: '+o.est_end:''].filter(Boolean).join('\n')||null, created_by:(currentUser&&currentUser.email)||'' });
+    const proj = pr[0];
+    await sbFetch('PATCH', `/rest/v1/crm_opps?id=eq.${o.id}`, { project_id:proj.id }); o.project_id = proj.id;
+    // client contacts → project team
+    const ppl = crm.contacts.filter(c=>c.org_id===o.org_id && !c.archived);
+    if(ppl.length) await sbFetch('POST','/rest/v1/project_people', ppl.map(c=>({ project_id:proj.id, contact_id:c.id, side:'client', role_on_project:c.title||c.role||null, created_by:'pipeline' })));
+    else await sbFetch('POST','/rest/v1/project_people', { project_id:proj.id, org_id:o.org_id, side:'client', created_by:'pipeline' });
+    // sales interactions → project log
+    const ints = crm.ints.filter(i=>i.opp_id===o.id || (i.org_id===o.org_id && !i.opp_id));
+    const kindMap = { 'Call':'call', 'Phone call':'call', 'Visit':'visit', 'Site visit':'visit', 'Meeting':'meeting', 'Email':'email' };
+    if(ints.length) await sbFetch('POST','/rest/v1/pm_log', ints.map(i=>({ project_id:proj.id, org_id:o.org_id, kind:kindMap[i.kind]||'note', happened_on:i.happened_on||String(i.created_at||'').slice(0,10)||pmToday(),
+      title:i.kind?`${i.kind} (sales)`:'Sales note', summary:i.summary||null, people:(i.contact_ids||[]).map(id=>(crmContact(id)||{}).name).filter(Boolean).join(', ')||null, source:'Pipeline', created_by:i.created_by||'pipeline' })));
+    // decisions captured during the sale → the project's decision log
+    await sbFetch('PATCH', `/rest/v1/pm_decisions?opp_id=eq.${o.id}&project_id=is.null`, { project_id:proj.id }).catch(()=>{});
+    // proposals, contracts and files → project files (copied so the design team can open them)
+    const files = crm.files.filter(f=>f.opp_id===o.id);
+    for(const f of files){
+      const dest = `${proj.id}/${Date.now()}-${(f.file_name||'file').replace(/[^\w.\- ]+/g,'_')}`;
+      const cp = await fetch(`${SUPABASE_URL}/storage/v1/object/copy`, { method:'POST', headers:{ Authorization:`Bearer ${sbToken()}`, apikey:SUPABASE_KEY, 'Content-Type':'application/json' }, body: JSON.stringify({ bucketId:PM_BUCKET, sourceKey:f.file_path, destinationKey:dest }) });
+      if(cp.ok) await sbFetch('POST','/rest/v1/pm_files', { project_id:proj.id, file_name:f.file_name, file_path:dest, uploaded_by:'pipeline' });
+    }
+    pm.loaded = false; await crmLoad(); crmRender();
+    if(confirm(`Design project "${proj.name}" created with ${ppl.length} client contact${ppl.length===1?'':'s'}, ${ints.length} logged interaction${ints.length===1?'':'s'} and ${files.length} file${files.length===1?'':'s'}.\n\nOpen it now?`)){
+      crmClose(); pm._goto = proj.id; setPortal('consulting');
+    }
+  }catch(e){ alert('Could not create the project: '+e.message); }
+}
+// Decisions captured during the sale (end zone color, goalpost color…): live on the opportunity until it's won
+function crmOppDecisionsHtml(oppId){
+  const list = (crm.decisions||[]).filter(d=>d.opp_id===oppId);
+  return `${list.map(d=>`<div style="font-size:13px;padding:4px 0">📋 <b>${crmEsc(d.topic)}</b>: ${crmEsc(d.decision)} <span style="color:var(--text-3);font-size:11px">${crmFmt(d.decided_on,true)}${d.decided_by?' · '+crmEsc(d.decided_by):''}</span></div>`).join('') || '<div style="font-size:12px;color:var(--text-3)">Nothing yet. Things the client decides during the sale (colors, sizes, must-haves) go here and carry into the design project.</div>'}`;
+}
+async function crmAddDecision(oppId){
+  const topic = prompt('What was decided? (topic, e.g. "End zone color")'); if(!topic) return;
+  const decision = prompt(`${topic}: what did they decide?`); if(!decision) return;
+  const by = prompt('Who decided? (optional)', '') || null;
+  const o = crmOpp(oppId);
+  try{
+    const r = await sbFetch('POST','/rest/v1/pm_decisions', { project_id:o.project_id||null, opp_id:oppId, topic, decision, category:'Other', decided_on:crmToday(), decided_by:by, source:'Meeting', status:'Final', notes:'Logged during the sale (Pipeline)', created_by:(currentUser&&currentUser.email)||'' });
+    (crm.decisions = crm.decisions||[]).push(r[0]); crmEditOpp(oppId);
+  }catch(e){ alert('Could not save: '+e.message); }
+}
+
+// Who entered a decision, every change to it, and where it came from
+async function pmDecHistory(id, projectId){
+  const d = pm.decisions.find(x=>x.id===id); if(!d) return;
+  const chain = []; let prev = pm.decisions.find(x=>x.superseded_by===id);
+  while(prev){ chain.push(prev); prev = pm.decisions.find(x=>x.superseded_by===prev.id); }
+  const q = pm.questions.find(x=>x.decision_id===id);
+  let audit = [];
+  try{ audit = await sbFetch('GET', `/rest/v1/audit_log?table_name=eq.pm_decisions&record_id=eq.${id}&select=operation,user_email,changes,created_at&order=created_at.asc`) || []; }catch(e){}
+  const LBL = { topic:'Topic', decision:'Decision', category:'Category', decided_on:'Date decided', decided_by:'Decided by', source:'How', status:'Status', notes:'Notes', item_id:'Came up in', project_id:'Project' };
+  const who = e=>pmEsc(String(e||'someone').split('@')[0]);
+  const when = t=>t ? new Date(t).toLocaleString('en-US',{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'}) : '';
+  const rows = [];
+  rows.push(`<div style="padding:6px 0"><b>Entered</b> by ${who(d.created_by)} · ${when(d.created_at)}${d.opp_id?' · during the sale (Pipeline)':''}${q?` · answered question: “${pmEsc(q.question)}”`:''}</div>`);
+  audit.filter(a=>a.operation==='UPDATE').forEach(a=>{
+    const ch = Object.entries(a.changes||{}).filter(([k])=>LBL[k]);
+    if(!ch.length) return;
+    rows.push(`<div style="padding:6px 0;border-top:1px solid var(--border)"><b>Changed</b> by ${who(a.user_email)} · ${when(a.created_at)}${ch.map(([k,v])=>`<div style="font-size:12px;margin-top:2px">${LBL[k]}: <span style="text-decoration:line-through;color:var(--text-3)">${pmEsc(v.old==null?'(blank)':k==='item_id'?((pmItem(v.old)||{}).title||'—'):String(v.old))}</span> → ${pmEsc(v.new==null?'(blank)':k==='item_id'?((pmItem(v.new)||{}).title||'—'):String(v.new))}</div>`).join('')}</div>`);
+  });
+  pmModal(`<div class="sheet-title" style="margin-bottom:2px">History</div>
+    <div style="font-size:13px;margin-bottom:8px"><b>${pmEsc(d.topic)}</b>: ${pmEsc(d.decision)}</div>
+    <div style="font-size:13px">${rows.join('')}</div>
+    ${chain.length?`<div style="font-weight:700;font-size:13px;margin:12px 0 4px">Earlier versions of this decision</div>${chain.map(x=>`<div style="font-size:13px;padding:4px 0;border-top:1px solid var(--border)"><span style="text-decoration:line-through">${pmEsc(x.decision)}</span> <span style="font-size:11px;color:var(--text-3)">${x.decided_on?pmFmt(x.decided_on,true):''}${x.decided_by?' · '+pmEsc(x.decided_by):''} · entered by ${who(x.created_by)}</span></div>`).join('')}`:''}
+    <div style="font-size:11px;color:var(--text-3);margin-top:10px">Changes before Dec 4, 2026 weren’t tracked field by field.</div>
+    <div style="display:flex;justify-content:flex-end;margin-top:12px"><button class="pm-btn" onclick="pmOpenDecisions('${projectId}')">Back</button></div>`, 620);
+}
 // ── saving ──
-const PM_ITEM_FIELDS = ['project_id','parent_id','type','title','description','owner','priority','status','start_date','due_date','duration_days','length_unit','est_hours','dep_type','dep_lag','dep_wait','started_at','party','party_name','meeting_notes','attendees','fee','billed','invoice_no','billed_on','budget','depends_on','auto_schedule','done_at','sort'];
+const PM_ITEM_FIELDS = ['project_id','parent_id','type','title','description','owner','priority','status','start_date','due_date','duration_days','length_unit','est_hours','dep_type','dep_lag','dep_wait','started_at','party','party_name','meeting_notes','attendees','fee','billed','invoice_no','billed_on','budget','depends_on','auto_schedule','done_at','sort','assigned_to','private','urgent','assigned_by'];
 function pmClean(it){ const o={}; PM_ITEM_FIELDS.forEach(k=>{ if(k in it) o[k] = (it[k]==='' && !['title','description','owner'].includes(k)) ? null : it[k]; }); return o; }
 async function pmPatchItem(it){ await sbFetch('PATCH', `/rest/v1/pm_items?id=eq.${it.id}`, { ...pmClean(it), updated_at:new Date().toISOString() }); }
 
@@ -4374,8 +4832,13 @@ async function pmReschedule(projectId){
 async function pmToggleDone(id){
   const it = pmItem(id); if(!it) return;
   if(it.status==='done'){ it.status = it.started_at ? 'in_progress' : 'todo'; it.done_at=null; }
-  else { it.status='done'; it.done_at=pmToday(); if(!it.started_at) it.started_at = pmToday(); }
+  else { it.status='done'; it.done_at=pmToday(); if(!it.started_at) it.started_at = pmToday(); pmNotifyDone(it); }
   await pmSaveAndTrigger(it);
+}
+// Tell whoever handed out a task that it's finished
+function pmNotifyDone(it){
+  const by = it.assigned_by; if(!by || by===pmMe()) return;
+  pmNotifyText(by, it.project_id, `finished a task you assigned: ${it.title}`);
 }
 async function pmToggleStarted(id){
   const it = pmItem(id); if(!it || it.status==='done') return;
@@ -5013,6 +5476,7 @@ function pmStyles(){
   document.head.appendChild(s);
 }
 async function pmShow(tab){
+  if(pmLimited()){ if(!['mywork','projects'].includes(tab)) tab = 'mywork'; document.querySelectorAll('#consulting-bar .vtab').forEach(b=>{ if(!['mywork','projects'].includes(b.dataset.pm)) b.style.display='none'; }); }
   pm.tab = tab;
   setView('pm');
   document.querySelectorAll('#consulting-bar .vtab').forEach(b=>b.classList.toggle('active', b.dataset.pm===tab));
@@ -5036,7 +5500,7 @@ function pmRender(){
   else if(pm.tab==='overview') el.innerHTML = pmOverviewHtml();
   else if(pm.tab==='workload') el.innerHTML = pmWorkloadHtml();
   else if(pm.tab==='reports'){ el.innerHTML = pmReportsHtml(); setTimeout(pmRpFit, 0); }
-  else if(pm.tab==='team') el.innerHTML = pmTeamDirectoryHtml();
+  else if(pm.tab==='team') el.innerHTML = pmDirectoryHtml();
   else el.innerHTML = pmProjectsHtml();
   window.scrollTo(sx, sy);
   if(pm.tab==='timeline') pmGanttAfter(gl, gt);
@@ -5070,6 +5534,7 @@ function pmOpenQuestions(projectId){
   const th = (k,l,w)=>`<th onclick="pm._qf.dir=pm._qf.sort==='${k}'?-pm._qf.dir:1;pm._qf.sort='${k}';pmOpenQuestions('${projectId}')" style="cursor:pointer;text-align:left;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:var(--text-2);padding:7px 8px;background:var(--surface);position:sticky;top:0;white-space:nowrap;${w?'width:'+w:''}">${l}${f.sort===k?(f.dir>0?' ▲':' ▼'):''}</th>`;
   const td = 'padding:7px 8px;border-top:1px solid var(--border);font-size:12px;vertical-align:top';
   pmModal(`
+    <div style="display:inline-flex;border:1px solid var(--border-2);border-radius:8px;overflow:hidden;margin-bottom:8px">${[['q','❓ Questions',`pmOpenQuestions('${projectId}')`,pmQs(projectId).filter(pmQOpen).length+' open'],['d','📋 Decisions',`pmOpenDecisions('${projectId}')`,pmDecs(projectId).filter(d=>d.status!=='Superseded').length+'']].map(([k,l,fn,n])=>`<button onclick="${fn}" style="border:none;padding:6px 14px;font:inherit;font-size:13px;cursor:pointer;${k==='q'?'background:var(--green-dark,#1b5e20);color:#fff;font-weight:600':'background:var(--bg);color:var(--text-2)'}">${l} <span style="opacity:.75;font-size:11px">${n}</span></button>`).join('')}</div>
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">
       <div><div class="sheet-title" style="margin-bottom:2px">❓ Questions</div><div style="font-size:12px;color:var(--text-3)">${pmEsc(p.name)} · ${openN} open · resolved questions go to the decision log</div></div>
       <div style="display:flex;gap:6px"><button class="pm-btn primary" onclick="pmEditQuestion(null,'${projectId}')">+ Add a question</button><button class="pm-btn" onclick="document.getElementById('pm-overlay').remove()">✕</button></div></div>
@@ -5457,7 +5922,7 @@ const PM_OWNERS = [
   { name:'Ryan',   email:'ryan@fieldsourceohio.com' },
   { name:'Brian',  email:'brian@fieldsourceohio.com' },
   { name:'Wes',    email:'wes@fieldsourceohio.com' },
-  { name:'Robert', email:'' },   // add Robert's tracker login email here
+  { name:'Robert', email:'', limited:true },   // add Robert's tracker login email here. limited: sees only My Work and Projects in Design, no fees
   { name:'Jake',   email:'jake@fieldsourceohio.com' },
 ];
 // Who does the work: Field Source, the client, or a subcontractor/vendor.
@@ -5476,6 +5941,7 @@ function pmPartyChip(it){
   return `<span class="pm-chip" style="background:${c.bg};color:${c.fg}" title="Done by ${pt==='client'?'the client':'a subcontractor/vendor'}${it.owner?'; '+pmEsc(it.owner)+' follows up':''}">${c.icon} ${pmEsc(pmPartyText(it))}</span>`;
 }
 function pmSubNames(){ return [...new Set(pm.items.filter(i=>i.party==='sub' && i.party_name).map(i=>i.party_name))].sort(); }
+function pmLimited(){ const e = ((currentUser&&currentUser.email)||'').toLowerCase(); return !!e && PM_OWNERS.some(o=>o.limited && o.email && o.email.toLowerCase()===e); }
 function pmMe(){ const e = ((currentUser&&currentUser.email)||'').toLowerCase(); const o = PM_OWNERS.find(o=>o.email && o.email.toLowerCase()===e); return o ? o.name : null; }
 function pmOwnerSelect(cur){
   const names = PM_OWNERS.map(o=>o.name);
@@ -5524,9 +5990,11 @@ function pmMyWorkHtml(){
   const today = pmToday(), wkEnd = pmShift(today, 7 - pmD(today).getDay()), twoWk = pmShift(today, 14);
   const projs = new Map(pm.projects.filter(p=>p.status!=='Complete').map(p=>[p.id,p]));
   const leaf = it=>!pm.items.some(c=>c.parent_id===it.id);
-  const mine = pm.items.filter(it=>it.type!=='phase' && projs.has(it.project_id) && leaf(it) && (who ? (it.owner===who || it.assigned_to===who) : !!(it.owner||it.assigned_to)) && (pm.myShowDone || it.status!=='done')
-    && (pm.myParty==='all' || !pm.myParty ? true : pm.myParty==='fs' ? !pmIsExternal(it) : pmIsExternal(it)));
-  const coordMine = pm.coordinationItems.filter(c=>projs.has(c.project_id) && (who ? pmCiWho(c)===who : !!pmCiWho(c)) && (pm.myShowDone || c.status!=='complete') && pm.myParty!=='ext')
+  const byMe = pm.myParty==='byme';
+  const mine = pm.items.filter(it=>it.type!=='phase' && projs.has(it.project_id) && leaf(it) && (pm.myShowDone || it.status!=='done')
+    && (byMe ? (it.assigned_by===(who||me) && (it.assigned_to||it.owner)!==(who||me))
+      : (who ? (it.owner===who || it.assigned_to===who) : !!(it.owner||it.assigned_to)) && (pm.myParty==='all' || !pm.myParty ? true : pm.myParty==='fs' ? !pmIsExternal(it) : pmIsExternal(it))));
+  const coordMine = pm.coordinationItems.filter(c=>!byMe && projs.has(c.project_id) && (who ? pmCiWho(c)===who : !!pmCiWho(c)) && (pm.myShowDone || c.status!=='complete') && pm.myParty!=='ext')
     .map(c=>({ ...c, __ci:true, status: c.status==='complete'?'done':'todo' }));
   const dateOf = it=>it.due_date || it.start_date || null;
   const buckets = [
@@ -5543,7 +6011,7 @@ function pmMyWorkHtml(){
       <span class="pm-dot" style="margin:0;background:${pmEsc(p.color)}" title="${pmEsc(p.name)}"></span>
       <span style="flex:1;min-width:0;cursor:pointer" onclick="pmOpenCoordinationForm('${c.project_id}','${c.id}')">
         <span style="${c.status==='done'?'text-decoration:line-through;opacity:.55':''}">🤝 ${pmEsc(c.title)}</span>
-        <div style="font-size:11px;color:var(--text-3)">${pmEsc(p.name)} › Coordination${!who&&pmCiWho(c)?' · '+pmEsc(pmCiWho(c)):''}</div>
+        <div style="font-size:11px;color:var(--text-3)">${pmEsc(p.name)} › Coordination${c.with_org_id||c.with_contact_id?' · with '+pmEsc(dirWithName(c)):''}${!who&&pmCiWho(c)?' · '+pmEsc(pmCiWho(c)):''}</div>
       </span>
       ${c.priority==='high'?'<span class="pm-chip" style="background:#fee2e2;color:#991b1b">High</span>':''}
       <span style="font-size:12px;white-space:nowrap;min-width:84px;text-align:right;color:${late?'#dc2626':'var(--text-2)'}">${c.due_date?pmFmt(c.due_date):'—'}</span>
@@ -5558,8 +6026,10 @@ function pmMyWorkHtml(){
       <span style="flex:1;min-width:0;cursor:pointer" onclick="pmEditItem('${it.id}')">
         <span style="${it.status==='done'?'text-decoration:line-through;opacity:.55':''}">${PM_TYPES[it.type].icon==='•'?'':PM_TYPES[it.type].icon+' '}${pmEsc(it.title)}</span>
         ${it.status==='in_progress'?'<span class="pm-chip" style="background:#dbeafe;color:#1d4ed8;margin-left:4px">In progress</span>':''}
-        <div style="font-size:11px;color:var(--text-3)">${pmEsc(p.name)}${path(it)?' › '+pmEsc(path(it)):''}${!who&&it.owner?' · '+pmEsc(it.owner):''}</div>
+        <div style="font-size:11px;color:var(--text-3)">${pmEsc(p.name)}${path(it)?' › '+pmEsc(path(it)):''}${byMe?' · → '+pmEsc(it.assigned_to||it.owner):(!who&&it.owner?' · '+pmEsc(it.owner):'')}${!byMe&&it.assigned_by&&it.assigned_by!==who?' · from '+pmEsc(it.assigned_by):''}</div>
       </span>
+      ${it.urgent&&it.status!=='done'?'<span class="pm-chip" style="background:#fee2e2;color:#991b1b">🚨 Urgent</span>':''}
+      ${it.private?'<span class="pm-chip" title="Just for me">🔒</span>':''}
       ${it.priority==='High'?'<span class="pm-chip" style="background:#fee2e2;color:#991b1b">High</span>':''}
       ${pmIsExternal(it)?pmPartyChip(it).replace('</span>', ' · follow up</span>'):''}
       ${pmLenLabel(it)?`<span class="pm-chip">${pmLenLabel(it)}</span>`:''}
@@ -5580,7 +6050,7 @@ function pmMyWorkHtml(){
           <option value="">Everyone</option>${counts.map(([n,c])=>`<option value="${n}"${who===n?' selected':''}>${n}${n===me?' (me)':''} · ${c} open</option>`).join('')}
         </select>
         <select class="pm-in" style="width:auto;font-size:12px" onchange="pm.myParty=this.value;pmRender()">
-          ${[['all','All my items'],['fs','My own work'],['ext','Following up (client / subs)']].map(([k,l])=>`<option value="${k}"${(pm.myParty||'all')===k?' selected':''}>${l}</option>`).join('')}
+          ${[['all','All my items'],['fs','My own work'],['ext','Following up (client / subs)'],['byme','Assigned by me (to others)']].map(([k,l])=>`<option value="${k}"${(pm.myParty||'all')===k?' selected':''}>${l}</option>`).join('')}
         </select>
         <label style="font-size:12px;display:flex;gap:4px;align-items:center"><input type="checkbox" ${pm.myShowDone?'checked':''} onchange="pm.myShowDone=this.checked;pmRender()"> Show done</label>
         ${me?`<button class="pm-btn" style="font-size:12px" title="Sends you the email you'd get Monday at 9 AM" onclick="pmSendMyMondayEmail(this)">✉ Email me my Monday email</button>`:''}
@@ -5632,6 +6102,7 @@ function pmOpenDecisions(projectId){
     : d.status==='Superseded' ? '<span class="pm-chip" style="background:#f1f5f9;color:#64748b">Superseded</span>' : '<span class="pm-chip" style="background:#dcfce7;color:#166534">Final</span>';
   const link = d=>{ const it = d.item_id && pmItem(d.item_id); return it ? ` · re: ${pmEsc(it.title)}` : ''; };
   pmModal(`
+    <div style="display:inline-flex;border:1px solid var(--border-2);border-radius:8px;overflow:hidden;margin-bottom:8px">${[['q','❓ Questions',`pmOpenQuestions('${projectId}')`,pmQs(projectId).filter(pmQOpen).length+' open'],['d','📋 Decisions',`pmOpenDecisions('${projectId}')`,pmDecs(projectId).filter(d=>d.status!=='Superseded').length+'']].map(([k,l,fn,n])=>`<button onclick="${fn}" style="border:none;padding:6px 14px;font:inherit;font-size:13px;cursor:pointer;${k==='d'?'background:var(--green-dark,#1b5e20);color:#fff;font-weight:600':'background:var(--bg);color:var(--text-2)'}">${l} <span style="opacity:.75;font-size:11px">${n}</span></button>`).join('')}</div>
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">
       <div><div class="sheet-title" style="margin-bottom:2px">📋 Decision log</div><div style="font-size:12px;color:var(--text-3)">${pmEsc(p.name)} · ${live.length} decision${live.length===1?'':'s'}${live.filter(d=>d.status==='Tentative').length?` (${live.filter(d=>d.status==='Tentative').length} tentative)`:''}</div></div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
@@ -5657,7 +6128,7 @@ function pmOpenDecisions(projectId){
               <button class="pm-ic" title="Edit" onclick="pmEditDecision('${d.id}','${projectId}')">✎</button>
               ${d.status!=='Superseded'?`<button class="pm-btn" style="font-size:11px;padding:3px 8px" onclick="pmEditDecision(null,'${projectId}','${d.id}')">Change decision</button>`:''}</div>
           </div>
-          <div style="font-size:11px;color:var(--text-3);margin-top:4px">${d.decided_on?pmFmt(d.decided_on,true):'No date'}${d.decided_by?' · decided by '+pmEsc(d.decided_by):''}${d.source?' · '+pmEsc(d.source):''}${link(d)}${d.superseded_by&&pm.decisions.find(x=>x.id===d.superseded_by)?' · replaced '+pmFmt(pm.decisions.find(x=>x.id===d.superseded_by).decided_on||'',true):''}</div>
+          <div style="font-size:11px;color:var(--text-3);margin-top:4px">${d.decided_on?pmFmt(d.decided_on,true):'No date'}${d.decided_by?' · decided by '+pmEsc(d.decided_by):''}${d.source?' · '+pmEsc(d.source):''}${link(d)}${d.superseded_by&&pm.decisions.find(x=>x.id===d.superseded_by)?' · replaced '+pmFmt(pm.decisions.find(x=>x.id===d.superseded_by).decided_on||'',true):''}${d.created_by?' · entered by '+pmEsc(String(d.created_by).split('@')[0])+(d.created_at?' '+pmFmt(String(d.created_at).slice(0,10)):''):''}${d.opp_id?' · from the sale':''} · <a style="cursor:pointer;color:var(--green-dark)" onclick="pmDecHistory('${d.id}','${projectId}')">history</a></div>
           ${d.notes?`<div style="font-size:12px;color:var(--text-2);margin-top:4px;white-space:pre-wrap">${pmEsc(d.notes)}</div>`:''}
         </div>`).join('')}`).join('') || `<div style="padding:16px;font-size:13px;color:var(--text-3)">${all.length?'Nothing matches.':'No decisions logged yet. Log them as they\'re made (fence heights, colors, materials, scope calls) so they\'re all here at bid time.'}</div>`}
     </div>`, 820);
@@ -6413,22 +6884,28 @@ async function pmDeleteTeamMember(teamMemberId){
 // ═════════════════════════════════════════════════════════════════════════════
 
 function pmCoordinationHtml(projectId){
-  const items = pmCoordinationForProject(projectId);
+  const allCi = pmCoordinationForProject(projectId);
+  pm._ciWith = pm._ciWith || {};
+  const parties = [...new Map(allCi.filter(c=>c.with_org_id||c.with_contact_id).map(c=>{ const n = dirWithOrgName(c); return [n, n]; })).keys()].sort();
+  const fw = pm._ciWith[projectId] || '';
+  const items = allCi.filter(c=>!fw || (fw==='__none' ? !(c.with_org_id||c.with_contact_id) : dirWithOrgName(c)===fw));
   const sel = 'font-size:12px;padding:4px 6px;border:1px solid var(--border-2);border-radius:6px;background:var(--bg);color:var(--text);font-family:inherit';
   const colMap = { open: '#fef3c7', in_progress: '#dbeafe', complete: '#dcfce7' };
   
   return `<div style="border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:12px">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
-      <div style="font-weight:600;font-size:14px">📋 Coordination</div>
+      <div style="font-weight:600;font-size:14px">🤝 Coordination</div>
       <button class="pm-btn" style="font-size:11px" onclick="pmOpenCoordinationForm('${projectId}')">➕ Add</button>
     </div>
+    ${parties.length ? `<div style="display:flex;gap:4px;flex-wrap:wrap;margin:-4px 0 10px">${[['','All'],...parties.map(n=>[n,n]),['__none','Not tagged']].map(([k,l])=>`<button class="pm-btn" style="font-size:11px;padding:3px 9px;${fw===k?'background:var(--green-dark,#1b5e20);color:#fff;border-color:transparent':''}" onclick="pm._ciWith['${projectId}']=this.dataset.k;pmRender()" data-k="${pmEsc(k)}">${pmEsc(l)}${k&&k!=='__none'?` <span style="opacity:.7">${allCi.filter(c=>dirWithOrgName(c)===k && c.status!=='complete').length}</span>`:''}</button>`).join('')}</div>` : ''}
     ${items.length===0 ? `<div style="color:var(--text-3);font-size:12px">No coordination items yet.</div>` : `
     ${items.map(c=>`<div style="display:flex;gap:8px;padding:8px;background:${colMap[c.status]||'var(--surface)'};border-radius:6px;margin-bottom:6px;align-items:flex-start">
       <input type="checkbox" ${c.status==='complete'?'checked':''} onchange="pmSaveCoordination('${c.id}',{status:this.checked?'complete':'open'})" style="margin-top:3px">
       <div style="flex:1">
         <div style="font-weight:500;cursor:pointer" onclick="pmOpenCoordinationForm('${projectId}','${c.id}')">${pmEsc(c.title)}</div>
         ${c.description ? `<div style="font-size:11px;color:var(--text-2);margin-top:2px">${pmEsc(c.description)}</div>` : ''}
-        ${c.due_date||pmCiWho(c) ? `<div style="font-size:10px;color:var(--text-3);margin-top:2px">${c.due_date?'📅 '+c.due_date:''}${c.due_date&&pmCiWho(c)?' · ':''}${pmCiWho(c)?'👤 '+pmEsc(pmCiWho(c)):''}</div>` : ''}
+        ${c.with_org_id||c.with_contact_id ? `<span class="pm-chip" style="background:#ede9fe;color:#5b21b6;margin-top:3px;display:inline-block;cursor:pointer" onclick="${c.with_contact_id?`dirOpenContact('${c.with_contact_id}')`:`dirOpenOrg('${c.with_org_id}')`}">🤝 ${pmEsc(dirWithName(c))}</span>` : ''}
+        ${c.due_date||pmCiWho(c) ? `<div style="font-size:10px;color:var(--text-3);margin-top:2px">${c.due_date?'📅 '+pmFmt(c.due_date):''}${c.due_date&&pmCiWho(c)?' · ':''}${pmCiWho(c)?'👤 '+pmEsc(pmCiWho(c)):''}</div>` : ''}
       </div>
       <button class="pm-ic" style="font-size:10px" onclick="pmDeleteCoordination('${c.id}')">✕</button>
     </div>`).join('')}
@@ -6455,13 +6932,19 @@ async function pmOpenCoordinationForm(projectId, coordinationId){
       <option value="">—— Assigned to (Field Source) ——</option>
       ${PM_OWNERS.map(o=>`<option value="${pmEsc(o.name)}" ${(coordinationId?pmCiWho(c):(pmMe()||''))===o.name?'selected':''}>${pmEsc(o.name)}</option>`).join('')}
     </select>
-    <select id="ci-contact" style="${sel};margin-bottom:8px">
-      <option value="">—— No specific contact ——</option>
-      ${pmTeamMembersForProject(projectId).map(tm=>`<option value="${tm.id}" ${c.contact_person_id==tm.id?'selected':''}>${pmEsc(tm.name)}</option>`).join('')}
+    <div style="font-size:11px;font-weight:600;color:var(--text-2);margin-bottom:3px">Coordinating with</div>
+    <select id="ci-with" style="${sel};margin-bottom:4px">
+      <option value="">Nobody in particular</option>
+      ${dirWithOptions(projectId, dirWithKey(c))}
+      ${(()=>{ const team = new Set(pm.pteam.filter(pp=>pp.project_id===projectId).map(pp=>pp.contact_id?'c:'+pp.contact_id:'o:'+pp.org_id)), cur = dirWithKey(c);
+        const others = pm.dir.orgs.filter(o=>!o.archived && dirGroupOf(o.type)!=='clients' && dirGroupOf(o.type)!=='other');
+        const opts = others.flatMap(o=>[['o:'+o.id, o.name], ...pm.dir.contacts.filter(x=>x.org_id===o.id && !x.archived).map(x=>['c:'+x.id, x.name+' ('+o.name+')'])]).filter(([k])=>!team.has(k) && k!==cur);
+        return opts.length ? `<optgroup label="Other consultants, subs and vendors">${opts.map(([k,l])=>`<option value="${k}">${pmEsc(l)}</option>`).join('')}</optgroup>` : ''; })()}
     </select>
+    <div style="font-size:11px;color:var(--text-3);margin-bottom:8px">Project team first, then every other consultant, sub and vendor in the directory. Someone new? Add them with + on the project’s 👥 Team.</div>
     <div style="display:flex;gap:8px;margin-top:12px">
-      <button class="pm-btn" onclick="pmSaveCoordination('${coordinationId||''}','${projectId}')">Save</button>
-      <button class="pm-btn-alt" onclick="document.getElementById('pm-overlay').remove()">Cancel</button>
+      <button class="pm-btn primary" onclick="pmSaveCoordination('${coordinationId||''}','${projectId}')">Save</button>
+      <button class="pm-btn" onclick="document.getElementById('pm-overlay').remove()">Cancel</button>
     </div>
   </div>`, 450);
 }
@@ -6489,7 +6972,8 @@ async function pmSaveCoordination(coordinationId, projectId){
     due_date: document.getElementById('ci-due').value || null,
     priority: document.getElementById('ci-pri').value,
     assigned_to: document.getElementById('ci-assigned').value || null,
-    contact_person_id: document.getElementById('ci-contact').value ? parseInt(document.getElementById('ci-contact').value) : null,
+    with_org_id: (document.getElementById('ci-with').value||'').startsWith('o:') ? document.getElementById('ci-with').value.slice(2) : null,
+    with_contact_id: (document.getElementById('ci-with').value||'').startsWith('c:') ? document.getElementById('ci-with').value.slice(2) : null,
     updated_by: (currentUser?.email)||'',
     updated_at: new Date().toISOString()
   };
@@ -6672,19 +7156,19 @@ function pmWorkspaceHtml(p){
         <div style="font-size:13px;color:var(--text-2)">${p.client?pmEsc(p.client):'Field Source'} · ${pmEsc(p.status)}${p.start_date?' · started '+pmFmt(p.start_date):''}</div>
         ${(p.tags||[]).length?`<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px">${p.tags.map(t=>`<span class="pm-chip" style="background:var(--bg);border:1px solid var(--border);color:var(--text-2)">${pmEsc(t)}</span>`).join('')}</div>`:''}</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
-        <button class="pm-btn" onclick="pmClientUpdate('${p.id}')">✉ Client update</button>
-        <button class="pm-btn" onclick="pmOpenPortal('${p.id}')" title="The client's private project page">🌐 Client page</button>
+        ${pmLimited()?'':`<button class="pm-btn" onclick="pmClientUpdate('${p.id}')">✉ Client update</button>
+        <button class="pm-btn" onclick="pmOpenPortal('${p.id}')" title="The client's private project page">🌐 Client page</button>`}
         <button class="pm-btn" onclick="pmWeatherDay('${p.id}')" title="Push everything not done back one work day">🌧 Weather day</button>
         <button class="pm-btn" onclick="pmEditProject('${p.id}')">Edit</button>
       </div>
     </div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">
-      <button class="pm-btn" onclick="pmOpenDecisions('${p.id}')">📋 Decisions${pmDecs(p.id).filter(d=>d.status!=='Superseded').length?' ('+pmDecs(p.id).filter(d=>d.status!=='Superseded').length+')':''}</button>
-      <button class="pm-btn" onclick="pmOpenQuestions('${p.id}')">❓ Questions${pmQs(p.id).filter(q=>pmQOpen(q)).length?' ('+pmQs(p.id).filter(q=>pmQOpen(q)).length+')':''}</button>
+      <button class="pm-btn" onclick="pmOpenQuestions('${p.id}')" title="Open questions, and everything that's been decided">❓📋 Questions &amp; decisions${(()=>{ const q = pmQs(p.id).filter(q=>pmQOpen(q)).length, d = pmDecs(p.id).filter(d=>d.status!=='Superseded').length; return q||d ? ` (${q} open · ${d} decided)` : ''; })()}</button>
+      <button class="pm-btn" onclick="plogOpen('${p.id}')" title="Site visits, calls, meetings and emails">🗒 Log${(()=>{ const n = pm.log.filter(l=>l.project_id===p.id).length; return n?' ('+n+')':''; })()}</button>
       <button class="pm-btn" onclick="pmDeadlines('${p.id}')">⏰ Deadlines</button>
       <button class="pm-btn" onclick="pmOpenSubmittals('${p.id}')">📐 Submittals${pm.submittals.filter(x=>x.project_id===p.id).length?' ('+pm.submittals.filter(x=>x.project_id===p.id).length+')':''}</button>
       <button class="pm-btn" onclick="pmOpenTime('${p.id}')">⏱ Time${pmHoursLogged(t=>t.project_id===p.id)?' ('+pmH(pmHoursLogged(t=>t.project_id===p.id))+')':''}</button>
-      <button class="pm-btn" onclick="pmOpenFees('${p.id}')">💲 Fees</button>
+      ${pmLimited()?'':`<button class="pm-btn" onclick="pmOpenFees('${p.id}')">💲 Fees</button>`}
       <button class="pm-btn" onclick="pmOpenFiles('${p.id}')">📎 Files${files.length?' ('+files.length+')':''}</button>
       <button class="pm-btn" onclick="pmOpenDrawings('${p.id}')">🗂 Drawing set${pmDwSummary(p.id)?' ('+pmDwSummary(p.id)+')':''}</button>
       <span style="margin-left:auto;display:flex;gap:10px;font-size:12px;align-items:center">
@@ -6696,7 +7180,7 @@ function pmWorkspaceHtml(p){
     <div style="display:flex;gap:18px;flex-wrap:wrap;margin-top:10px;font-size:12px;color:var(--text-2)">
       <span><b>${r.done}/${r.total}</b> done</span>
       ${r.hours||pmHoursLogged(t=>t.project_id===p.id)?`<span><b>${pmH(pmHoursLogged(t=>t.project_id===p.id))}</b> logged${r.hours?` of ${Math.round(r.hours)} est.`:''}</span>`:''}
-      ${p.budget?`<span><b>${money(p.budget)}</b> project budget</span>`:''}
+      ${p.budget&&!pmLimited()?`<span><b>${money(p.budget)}</b> project budget</span>`:''}
       ${next?`<span>Next: <b>${PM_TYPES[next.type].icon} ${pmEsc(next.title)}</b> ${pmFmt(next.due_date)}</span>`:''}
       ${its.filter(pmOverdue).length?`<span style="color:#dc2626"><b>${its.filter(pmOverdue).length}</b> past due</span>`:''}
       ${its.filter(i=>i.party==='client'&&i.status!=='done').length?`<span style="color:#9a3412">👤 <b>${its.filter(i=>i.party==='client'&&i.status!=='done').length}</b> on the client</span>`:''}
@@ -6704,6 +7188,7 @@ function pmWorkspaceHtml(p){
       ${pmQs(p.id).filter(q=>pmQOpen(q)).length?`<span style="color:#1d4ed8;cursor:pointer" onclick="pmOpenQuestions('${p.id}')">❓ <b>${pmQs(p.id).filter(q=>pmQOpen(q)).length}</b> open question${pmQs(p.id).filter(q=>pmQOpen(q)).length===1?'':'s'}</span>`:''}
     </div>
   </div>
+  ${pmProjectTeamHtml(p.id)}
   ${pmCoordinationHtml(p.id)}
   ${pmDesignHtml(p.id)}
   <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;align-items:center">
@@ -6711,7 +7196,8 @@ function pmWorkspaceHtml(p){
     <button class="pm-btn" onclick="pmAddFromTemplate('${p.id}')">+ Phases from a template</button>
     <button class="pm-btn" onclick="pmCollapseAll('${p.id}',false)">Expand all</button>
     <button class="pm-btn" onclick="pmCollapseAll('${p.id}',true)">Collapse all</button>
-    <label style="font-size:12px;color:var(--text-2);display:flex;gap:4px;align-items:center;margin-left:auto"><input type="checkbox" ${pm.showDone?'checked':''} onchange="pm.showDone=this.checked;pmRender()"> Show completed</label>
+    <label style="font-size:12px;color:var(--text-2);display:flex;gap:4px;align-items:center;margin-left:auto" title="Only tasks you own, do, or handed out"><input type="checkbox" ${pm.onlyMine?'checked':''} onchange="pm.onlyMine=this.checked;pmRender()"> Only mine</label>
+    <label style="font-size:12px;color:var(--text-2);display:flex;gap:4px;align-items:center"><input type="checkbox" ${pm.showDone?'checked':''} onchange="pm.showDone=this.checked;pmRender()"> Show completed</label>
   </div>
   <div class="pm-card" style="padding:0;overflow:hidden">
     ${phases.length ? phases.map(ph=>pmRowHtml(ph,0)).join('') : `<div style="padding:16px;font-size:13px;color:var(--text-3)">No phases yet. Add one, or pull phases in from a template.</div>`}
@@ -6722,6 +7208,7 @@ function pmWorkspaceHtml(p){
 function pmRowHtml(it, depth){
   const kids = pmKids(it.project_id, it.id);
   if(!pm.showDone && it.status==='done' && it.type!=='phase') return '';
+  if(pm.onlyMine && pmMe()){ const me = pmMe(), mine = x=>x.owner===me || x.assigned_to===me || x.assigned_by===me; if(!mine(it) && !pmDesc(it.id).some(mine)) return ''; }
   const open = !pm.collapsed[it.id];
   const isPhase = it.type==='phase';
   const rng = (kids.length||isPhase) ? pmRange(it) : { start: it.start_date, end: it.due_date };
@@ -6748,7 +7235,9 @@ function pmRowHtml(it, depth){
       ${!r && pmHoursLogged(t=>t.item_id===it.id) ? `<span class="pm-chip" title="Hours logged${it.est_hours?' / estimated':''}" style="${it.est_hours && pmHoursLogged(t=>t.item_id===it.id)>it.est_hours?'background:#fee2e2;color:#991b1b':''}">⏱ ${pmH(pmHoursLogged(t=>t.item_id===it.id))}${it.est_hours?'/'+pmH(it.est_hours):''}</span>` : ''}
       ${pmPartyChip(it)}
       ${it.owner?`<span class="pm-chip" title="${pmIsExternal(it)?'Field Source follow-up':'Owner'}">${pmIsExternal(it)?'↻ ':''}${pmEsc(it.owner)}</span>`:''}
-      ${it.assigned_to && it.assigned_to!==it.owner?`<span class="pm-chip" style="background:#e0f2fe;color:#075985" title="Assigned to (does the work)">→ ${pmEsc(it.assigned_to)}</span>`:''}
+      ${it.assigned_to && it.assigned_to!==it.owner?`<span class="pm-chip" style="background:#e0f2fe;color:#075985" title="Assigned to (does the work)${it.assigned_by?' · assigned by '+pmEsc(it.assigned_by):''}">→ ${pmEsc(it.assigned_to)}</span>`:''}
+      ${it.urgent&&it.status!=='done'?`<span class="pm-chip" style="background:#fee2e2;color:#991b1b" title="Urgent${it.urgent_sent_at?' · emailed '+pmFmt(String(it.urgent_sent_at).slice(0,10)):''}">🚨 Urgent</span>`:''}
+      ${it.private?`<span class="pm-chip" title="Just for me: only the owner and the person doing it can see this">🔒</span>`:''}
       ${r&&r.total?`<span class="pm-chip">${r.done}/${r.total}</span>`:''}
       ${r ? (r.hours?`<span class="pm-chip" title="Total estimated hours">${Math.round(r.hours)}h</span>`:'')
           : (!pmIsMilestone(it.type) ? `<span class="pm-chip${pmLenValue(it)?'':' pm-lenadd'}" style="cursor:pointer;${pmLenValue(it)?'':'opacity:.6'}" title="Length: click to change" onclick="pmQuickLength('${it.id}',this)">${pmLenLabel(it)||'+ length'}</span>` : '')}
@@ -6956,6 +7445,11 @@ function pmEditItem(id, defaults){
       <div><div class="pm-lbl">Priority</div><select id="pmi-priority" class="pm-in">${['High','Medium','Low'].map(x=>`<option${(it.priority||'Medium')===x?' selected':''}>${x}</option>`).join('')}</select></div>
       <div><div class="pm-lbl">Status</div><select id="pmi-status" class="pm-in">${[['todo','To do'],['in_progress','In progress'],['done','Done']].map(([k,l])=>`<option value="${k}"${it.status===k?' selected':''}>${l}</option>`).join('')}</select></div>
     </div>
+    ${it.type==='phase' ? '' : `<div style="display:flex;gap:16px;flex-wrap:wrap;margin-top:10px;font-size:13px">
+      <label style="display:flex;gap:6px;align-items:center;cursor:pointer" title="Only you (and whoever it's assigned to) will see this task"><input type="checkbox" id="pmi-private" ${it.private?'checked':''}> 🔒 Just for me</label>
+      <label style="display:flex;gap:6px;align-items:center;cursor:pointer" title="Emails the person doing it right away, so they see it today"><input type="checkbox" id="pmi-urgent" ${it.urgent?'checked':''}> 🚨 Urgent: email them today</label>
+      ${it.assigned_by && it.assigned_to ? `<span style="font-size:12px;color:var(--text-3);align-self:center">Assigned by ${pmEsc(it.assigned_by)}</span>` : ''}
+    </div>`}
     <div id="pmi-dates" style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:10px">
       <div class="pmi-span"><div class="pm-lbl">Start</div><input id="pmi-start" type="date" class="pm-in" value="${v('start_date')}" onchange="pmItemDatesChanged('start')"></div>
       <div class="pmi-span"><div class="pm-lbl">Length</div><div style="display:flex;gap:4px">
@@ -7127,6 +7621,7 @@ async function pmSaveItem(id, base){
     dep_type: g('pmi-deptype'), dep_lag: Math.max(0, parseInt(g('pmi-deplag'))||0), dep_wait: document.getElementById('pmi-depwait').checked,
     party: (document.querySelector('input[name="pmi-party"]:checked')||{}).value || 'fs' };
   if(document.getElementById('pmi-assigned')){ const a = g('pmi-assigned'); row.assigned_to = a==='__other' ? '' : a; }
+  if(document.getElementById('pmi-private')){ row.private = document.getElementById('pmi-private').checked; row.urgent = document.getElementById('pmi-urgent').checked; }
   row.party_name = row.party==='fs' ? '' : g('pmi-partyname').trim();
   if(document.getElementById('pmi-fee')) row.fee = g('pmi-fee')===''?null:Number(g('pmi-fee'));
   if(row.start_date && row.due_date && row.due_date < row.start_date){ document.getElementById('pmi-err').textContent='Due date is before the start date.'; return; }
@@ -7135,7 +7630,9 @@ async function pmSaveItem(id, base){
   if((row.status==='in_progress' || row.status==='done') && !(old && old.started_at)) row.started_at = pmToday();
   if(row.status==='todo') row.started_at = null;
   if(row.status!=='done') row.done_at = null;
-  const prevOwner = old ? (old.owner||'') : '';
+  const prevOwner = old ? (old.owner||'') : '', prevAssigned = old ? (old.assigned_to||'') : '', wasDone = old && old.status==='done', wasUrgent = old && old.urgent;
+  if(row.assigned_to && row.assigned_to!==prevAssigned) row.assigned_by = pmMe() || ((currentUser&&currentUser.email)||'').split('@')[0];
+  else if(!row.assigned_to && row.owner && row.owner!==prevOwner && row.owner!==pmMe()) row.assigned_by = pmMe() || ((currentUser&&currentUser.email)||'').split('@')[0];
   try{
     if(id){ Object.assign(old, row); await pmPatchItem(old); }
     else {
@@ -7145,7 +7642,11 @@ async function pmSaveItem(id, base){
       if(row.parent_id) delete pm.collapsed[row.parent_id];
     }
     const savedId = id || pm.items[pm.items.length-1].id;
-    if(row.owner && row.owner!==prevOwner) pmNotify(row.owner, id ? old : pm.items[pm.items.length-1], 'assigned');
+    const saved = id ? old : pm.items[pm.items.length-1];
+    if(row.owner && row.owner!==prevOwner) pmNotify(row.owner, saved, 'assigned');
+    if(row.assigned_to && row.assigned_to!==prevAssigned && row.assigned_to!==row.owner) pmNotify(row.assigned_to, saved, 'assigned');
+    if(row.status==='done' && !wasDone) pmNotifyDone(saved);
+    if(saved.urgent && (!wasUrgent || (row.assigned_to||row.owner)!==(prevAssigned||prevOwner)) && saved.status!=='done') pmSendUrgent(saved);
     await pmTrigSave(savedId);
     document.getElementById('pm-overlay').remove();
     const n = await pmReschedule(row.project_id);
@@ -18287,7 +18788,7 @@ function showApp(){
   const bizopsPortalTab = document.getElementById('ptab-bizops');
   const consultingPortalTab = document.getElementById('ptab-consulting');
   if(bizopsPortalTab) bizopsPortalTab.style.display = PORTAL_EMAILS.includes(userEmail) ? '' : 'none';
-  if(consultingPortalTab) consultingPortalTab.style.display = CONSULTING_EMAILS.includes(userEmail) ? '' : 'none';
+  if(consultingPortalTab) consultingPortalTab.style.display = (CONSULTING_EMAILS.includes(userEmail) || pmLimited()) ? '' : 'none';
   // Pipeline/PO only in bizops now — tabs are inside bizops-bar which is hidden by default
   if(plTab2) plTab2.style.display = 'none'; // hidden for now
   const HOURS_EMAILS = ['jake@fieldsourceohio.com','ryan@fieldsourceohio.com','matt@fieldsourceohio.com'];

@@ -32,7 +32,24 @@ async function setSetting(key, value) {
   if (!r.ok) throw new Error(`Could not save ${key}: ${r.status} ${await r.text()}`);
 }
 
-exports.handler = async () => {
+
+// Who may open this from the web: a Field Source staff login (the tracker's buttons send it),
+// or a link with ?key=<ESTIMATE_SYNC_SECRET>. Scheduled runs and other functions calling it directly are always allowed.
+async function allowedCaller(event) {
+  event = event || {};
+  if (event.internal || !event.httpMethod || /next_run/.test(event.body || '')) return true;
+  const q = event.queryStringParameters || {};
+  if (process.env.ESTIMATE_SYNC_SECRET && q.key === process.env.ESTIMATE_SYNC_SECRET) return true;
+  const h = event.headers || {};
+  const tok = ((h.authorization || h.Authorization || '').match(/^Bearer\s+(.+)$/) || [])[1];
+  if (!tok) return false;
+  const r = await fetch(`${SUPABASE_URL}/auth/v1/user`, { headers: { apikey: process.env.SUPABASE_SERVICE_KEY, Authorization: `Bearer ${tok}` } }).catch(() => null);
+  const u = r && r.ok ? await r.json().catch(() => null) : null;
+  return !!(u && /@fieldsourceohio\.com$/i.test(u.email || ''));
+}
+const NOT_ALLOWED = { statusCode: 403, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ error: 'Sign in to the tracker as Field Source staff (or add ?key=… to the link).' }) };
+exports.handler = async (event) => {
+  if (!(await allowedCaller(event))) return { statusCode: 403, headers: { 'Content-Type': 'text/html' }, body: '<p style="font-family:system-ui;margin:60px auto;max-width:520px">Add <b>?key=</b> and the sync secret to this link to open it.</p>' };
   try {
     if (!SB_KEY) return html(false, 'Missing SUPABASE_SERVICE_KEY', []);
     const refresh = await getSetting('QB_REFRESH_TOKEN');

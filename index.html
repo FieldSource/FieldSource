@@ -539,6 +539,11 @@ main{padding:12px 16px 100px}
 // opportunities (projects) with status, value and probability, follow-ups, board meetings and other dates,
 // proposals and contracts. Just Jake for now: the tab, and the database itself (crm_allowed() in Supabase).
 const CRM_USERS = ['jake@fieldsourceohio.com'];
+// Priority 1 / 2 / 3 on opportunities and organizations: where to start (1 = start here)
+const CRM_PRI = { 1:['P1','#b91c1c','#fee2e2','Start here'], 2:['P2','#b45309','#fef3c7','Next'], 3:['P3','#475569','#e2e8f0','When there’s time'] };
+const crmPriChip = p=>CRM_PRI[p] ? `<span title="Priority ${p}: ${CRM_PRI[p][3]}" style="display:inline-block;font-size:10px;font-weight:800;padding:1px 6px;border-radius:99px;background:${CRM_PRI[p][2]};color:${CRM_PRI[p][1]};margin-right:4px;vertical-align:1px">${CRM_PRI[p][0]}</span>` : '';
+const crmPriSel = (id, cur)=>`<select id="${id}" style="${crmIn}"><option value="">Not set</option>${[1,2,3].map(p=>`<option value="${p}"${Number(cur)===p?' selected':''}>${p} · ${CRM_PRI[p][3]}</option>`).join('')}</select>`;
+const crmPriSort = (a,b)=>(a.priority||9)-(b.priority||9);
 const CRM_STAGES = [['Lead',10],['Qualified',25],['Site visit / scoping',40],['Proposal sent',60],['Board approval pending',80],['Won',100],['Lost',0]];
 const CRM_OPEN = ['Lead','Qualified','Site visit / scoping','Proposal sent','Board approval pending'];
 const CRM_TYPES = ['School district','School','Park district','Municipality','College','Youth / boosters','Contractor / partner','Consultant / engineer','Subcontractor','Vendor / supplier','Other'];
@@ -551,7 +556,7 @@ const CRM_DATE_KINDS = ['Board meeting','Budget deadline','Bid due','Pre-bid mee
 const CRM_QUIET_DAYS = 60;     // an organization with open work and no logged interaction in this many days is "gone quiet"
 const CRM_RENEW_AHEAD = 60;    // a yearly renewal becomes a new Lead this many days before its renewal date
 const canPipeline = ()=>CRM_USERS.includes(((currentUser&&currentUser.email)||'').toLowerCase());
-let crm = { showClosed:false, loaded:false, orgs:[], contacts:[], opps:[], ints:[], dates:[], files:[], sub:'board', orgId:null, q:'', type:'', calMonth:null, qb:{} };
+let crm = { showClosed:false, loaded:false, orgs:[], contacts:[], opps:[], ints:[], dates:[], files:[], sub:'board', orgId:null, q:'', type:'', pri:'', calMonth:null, qb:{} };
 
 const crmEsc = v=>String(v??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 const crmToday = ()=>new Date().toLocaleDateString('en-CA');
@@ -626,7 +631,7 @@ function crmBoardHtml(){
   const lost = crm.opps.filter(o=>o.status==='Lost' && String(o.updated_at||'').startsWith(yr));
   const sum = (l,f=o=>Number(o.value)||0)=>l.reduce((s,o)=>s+f(o),0);
   const stat = (label,val,sub,color)=>`<div style="flex:1;min-width:150px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:12px"><div style="font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--text-3);font-weight:700">${label}</div><div style="font-size:22px;font-weight:700;color:${color||'var(--text)'};font-family:'DM Mono',monospace">${val}</div><div style="font-size:12px;color:var(--text-3)">${sub}</div></div>`;
-  const col = s=>{ const l = crm.opps.filter(o=>o.status===s).sort((a,b)=>(a.next_followup||'9').localeCompare(b.next_followup||'9'));
+  const col = s=>{ const l = crm.opps.filter(o=>o.status===s && (!crm.pri || String(o.priority||'')===crm.pri)).sort((a,b)=>crmPriSort(a,b) || (a.next_followup||'9').localeCompare(b.next_followup||'9'));
     const shown = s==='Won'||s==='Lost' ? l.filter(o=>String(o.won_at||o.updated_at||'').startsWith(yr)) : l;
     return `<div style="min-width:0;background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);padding:8px">
       <div style="border-top:3px solid ${crmStageColor(s)};margin:-8px -8px 8px;border-radius:var(--radius) var(--radius) 0 0;padding:8px 10px 6px;background:var(--surface)">
@@ -641,7 +646,8 @@ function crmBoardHtml(){
       ${stat('Won '+yr,crmShort(sum(won)),`${won.length} won`,'#16a34a')}
       ${stat('Lost '+yr,String(lost.length),crmShort(sum(lost))+' in value','#b91c1c')}
     </div>
-    <div style="display:flex;justify-content:flex-end;margin-bottom:8px">
+    <div style="display:flex;justify-content:flex-end;gap:12px;align-items:center;margin-bottom:8px">
+      <span style="font-size:12px;color:var(--text-2)">Priority: ${[['','All'],['1','P1'],['2','P2'],['3','P3']].map(([k,l])=>`<a style="cursor:pointer;padding:2px 7px;border-radius:99px;${crm.pri===k?'background:var(--green-dark,#1b5e20);color:#fff':''}" onclick="crm.pri='${k}';crmRender()">${l}</a>`).join('')}</span>
       <label style="font-size:12px;color:var(--text-2);display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" ${crm.showClosed?'checked':''} onchange="crm.showClosed=this.checked;crmRender()"> Show won &amp; lost (${won.length+lost.length} this year)</label></div>
     <style>.crm-board{display:grid;grid-template-columns:repeat(${crm.showClosed?7:5},minmax(150px,1fr));gap:8px;align-items:start}
       @media (max-width:1000px){.crm-board{grid-template-columns:repeat(2,minmax(0,1fr))}} @media (max-width:560px){.crm-board{grid-template-columns:1fr}}</style>
@@ -650,7 +656,7 @@ function crmBoardHtml(){
 function crmOppCard(o){
   const org = crmOrg(o.org_id)||{}, fu = o.next_followup, late = fu && fu < crmToday() && crmIsOpen(o);
   return `<div onclick="crmOpenOpp('${o.id}')" style="cursor:pointer;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);padding:9px 10px;margin-bottom:6px">
-    <div style="font-size:13px;font-weight:600;line-height:1.25">${crmEsc(o.title)}</div>
+    <div style="font-size:13px;font-weight:600;line-height:1.25">${crmPriChip(o.priority)}${crmEsc(o.title)}</div>
     <div style="font-size:11px;color:var(--text-3);margin-bottom:4px">${crmEsc(org.name||'')}</div>
     <div style="display:flex;justify-content:space-between;gap:6px;font-size:12px;align-items:center">
       <span style="font-family:'DM Mono',monospace;font-weight:600">${o.value?crmShort(o.value):'—'}${crmIsOpen(o)?` <span style="color:var(--text-3);font-weight:400">${o.probability??crmStageProb(o.status)}%</span>`:''}</span>
@@ -661,19 +667,20 @@ function crmOppCard(o){
 // ---------- Organizations ----------
 function crmOrgsHtml(){
   const q = crm.q.trim().toLowerCase();
-  const rows = crm.orgs.filter(o=>!o.archived && (!crm.type || o.type===crm.type) && (crm.type || !CRM_DIR_ONLY.includes(o.type) || crm.opps.some(x=>x.org_id===o.id)) && (!q || o.name.toLowerCase().includes(q) || crm.contacts.some(c=>c.org_id===o.id && (c.name||'').toLowerCase().includes(q))))
+  const rows = crm.orgs.filter(o=>!o.archived && (!crm.pri || String(o.priority||'')===crm.pri) && (!crm.type || o.type===crm.type) && (crm.type || !CRM_DIR_ONLY.includes(o.type) || crm.opps.some(x=>x.org_id===o.id)) && (!q || o.name.toLowerCase().includes(q) || crm.contacts.some(c=>c.org_id===o.id && (c.name||'').toLowerCase().includes(q))))
     .map(o=>{ const li = crmLastInt(o.id), opn = crm.opps.filter(x=>x.org_id===o.id && crmIsOpen(x)); return { o, li, opn, openVal: opn.reduce((s,x)=>s+(Number(x.value)||0),0) }; })
-    .sort((a,b)=>(b.opn.length?1:0)-(a.opn.length?1:0) || String(b.li?.happened_on||'').localeCompare(String(a.li?.happened_on||'')) || a.o.name.localeCompare(b.o.name));
+    .sort((a,b)=>crmPriSort(a.o,b.o) || (b.opn.length?1:0)-(a.opn.length?1:0) || String(b.li?.happened_on||'').localeCompare(String(a.li?.happened_on||'')) || a.o.name.localeCompare(b.o.name));
   const td = 'padding:8px;border-bottom:1px solid var(--border);font-size:13px;vertical-align:top';
   return crmH(`Organizations <span style="color:var(--text-3);font-weight:500">· ${rows.length}</span>`, crmBtn('+ Organization','crmEditOrg()',true)+crmBtn('📝 Log interaction','crmLog()')) +
     `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
       <input id="crm-q" placeholder="Search organizations or contacts" value="${crmEsc(crm.q)}" oninput="crm.q=this.value;crmRender();const i=document.getElementById('crm-q');i.focus();i.setSelectionRange(i.value.length,i.value.length)" style="flex:1;min-width:200px;padding:8px 10px;border:1px solid var(--border-2);border-radius:var(--radius-sm);font-size:14px;font-family:inherit">
+      <select onchange="crm.pri=this.value;crmRender()" style="padding:8px;border:1px solid var(--border-2);border-radius:var(--radius-sm);font-size:13px;font-family:inherit"><option value="">Any priority</option>${[1,2,3].map(p=>`<option value="${p}"${crm.pri===String(p)?' selected':''}>Priority ${p} · ${CRM_PRI[p][3]}</option>`).join('')}</select>
       <select onchange="crm.type=this.value;crmRender()" style="padding:8px;border:1px solid var(--border-2);border-radius:var(--radius-sm);font-size:13px;font-family:inherit"><option value="">All types</option>${CRM_TYPES.map(t=>`<option${crm.type===t?' selected':''}>${t}</option>`).join('')}</select></div>` +
     crmCard(`<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;min-width:640px"><thead><tr style="text-align:left;font-size:11px;color:var(--text-3);text-transform:uppercase">
       <th style="padding:6px 8px">Organization</th><th style="padding:6px 8px">Contacts</th><th style="padding:6px 8px">Last interaction</th><th style="padding:6px 8px">Open work</th><th style="padding:6px 8px">Follow-up</th></tr></thead><tbody>
       ${rows.slice(0,300).map(({o,li,opn,openVal})=>{ const d = li?crmDays(li.happened_on):null, quiet = opn.length && (d==null?Math.max(...opn.map(x=>crmDays(x.created_at)||0))>=CRM_QUIET_DAYS:d>=CRM_QUIET_DAYS);
         const fu = [o.next_followup,...opn.map(x=>x.next_followup)].filter(Boolean).sort()[0];
-        return `<tr style="cursor:pointer" onclick="crmShow('org','${o.id}')"><td style="${td}"><b>${crmEsc(o.name)}</b><div style="font-size:11px;color:var(--text-3)">${crmEsc(o.type)}${o.city?' · '+crmEsc(o.city):''}</div></td>
+        return `<tr style="cursor:pointer" onclick="crmShow('org','${o.id}')"><td style="${td}">${crmPriChip(o.priority)}<b>${crmEsc(o.name)}</b><div style="font-size:11px;color:var(--text-3)">${crmEsc(o.type)}${o.city?' · '+crmEsc(o.city):''}</div></td>
           <td style="${td};color:var(--text-2)">${crm.contacts.filter(c=>c.org_id===o.id&&!c.archived).length||'—'}</td>
           <td style="${td}">${li?`${CRM_KINDS[li.kind]||''} ${crmFmt(li.happened_on,true)} <span style="color:var(--text-3)">(${d===0?'today':d+'d ago'})</span>`:'<span style="color:var(--text-3)">none logged</span>'}${quiet?' '+crmChip('gone quiet','#b45309'):''}</td>
           <td style="${td}">${opn.length?`${opn.length} · ${crmShort(openVal)}`:'<span style="color:var(--text-3)">—</span>'}</td>
@@ -908,6 +915,7 @@ function crmEditOrg(id, presetName, backToLog){
   crmModal(`<div class="sheet-title">${id?'Edit organization':'New organization'}</div>
     ${crmGrid(crmF('Name', `<input id="crm-o-name" style="${crmIn}" value="${crmEsc(o.name)}" placeholder="e.g. Olentangy Local Schools">`) +
       crmF('Type', crmSel('crm-o-type', CRM_TYPES, o.type), true) + crmF('Source (how we met them)', crmSel('crm-o-source', CRM_SOURCES, o.source, '—'), true) +
+      crmF('Priority', crmPriSel('crm-o-pri', o.priority), true) +
       crmF('City', `<input id="crm-o-city" style="${crmIn}" value="${crmEsc(o.city||'')}">`, true) + crmF('Phone', `<input id="crm-o-phone" style="${crmIn}" value="${crmEsc(o.phone||'')}">`, true) +
       crmF('Address', `<input id="crm-o-address" style="${crmIn}" value="${crmEsc(o.address||'')}">`, true) + crmF('Website', `<input id="crm-o-web" style="${crmIn}" value="${crmEsc(o.website||'')}">`, true) +
       crmF('QuickBooks customer name (links estimate and invoice history)', `<input id="crm-o-qb" list="crm-o-qb-list" style="${crmIn}" value="${crmEsc(o.qb_customer_name||'')}"><datalist id="crm-o-qb-list">${[...new Set(crm.orgs.map(x=>x.qb_customer_name).filter(Boolean))].map(n=>`<option value="${crmEsc(n)}">`).join('')}</datalist>`) +
@@ -919,7 +927,7 @@ async function crmSaveOrg(id){
   const name = crmV('crm-o-name'); if(!name) return crmErr('Give it a name.');
   if(crm.orgs.some(o=>o.id!==id && o.name.toLowerCase()===name.toLowerCase())) return crmErr('There is already an organization with that name.');
   const row = { name, type:crmV('crm-o-type'), source:crmV('crm-o-source')||null, city:crmV('crm-o-city')||null, phone:crmV('crm-o-phone')||null, address:crmV('crm-o-address')||null, website:crmV('crm-o-web')||null,
-    qb_customer_name:crmV('crm-o-qb')||null, next_followup:crmV('crm-o-fu')||null, followup_note:crmV('crm-o-funote')||null, notes:crmV('crm-o-notes')||null, updated_at:new Date().toISOString() };
+    qb_customer_name:crmV('crm-o-qb')||null, priority: crmV('crm-o-pri') ? Number(crmV('crm-o-pri')) : null, next_followup:crmV('crm-o-fu')||null, followup_note:crmV('crm-o-funote')||null, notes:crmV('crm-o-notes')||null, updated_at:new Date().toISOString() };
   crmBusy();
   try{
     if(id) await sbFetch('PATCH',`/rest/v1/crm_orgs?id=eq.${id}`, row);
@@ -968,6 +976,7 @@ function crmEditOpp(id, orgId){
       crmF('Project / opportunity', `<input id="crm-p-title" style="${crmIn}" value="${crmEsc(o.title||'')}" placeholder="e.g. Stadium turf replacement">`) +
       crmF('Status', crmSel('crm-p-status', CRM_STAGES.map(s=>s[0]), o.status), true) +
       crmF('Probability (%)', `<input id="crm-p-prob" type="number" min="0" max="100" step="5" style="${crmIn}" value="${o.probability??crmStageProb(o.status)}">`, true) +
+      crmF('Priority', crmPriSel('crm-p-pri', o.priority), true) +
       crmF('Estimated value ($)', `<input id="crm-p-value" type="number" step="1000" style="${crmIn}" value="${o.value??''}">`, true) +
       crmF('Source', crmSel('crm-p-source', CRM_SOURCES, o.source, '—'), true) +
       crmF('Estimated start', `<input id="crm-p-start" type="date" style="${crmIn}" value="${o.est_start||''}">`, true) + crmF('Estimated end', `<input id="crm-p-end" type="date" style="${crmIn}" value="${o.est_end||''}">`, true) +
@@ -997,7 +1006,7 @@ async function crmSaveOpp(id){
   const status = crmV('crm-p-status'), prev = id ? crmOpp(id) : null;
   if(status==='Lost' && !crmV('crm-p-lost')) return crmErr('Pick why we lost it. It helps later.');
   const num = k=>crmV(k)===''?null:Number(crmV(k));
-  const row = { title, status, probability:num('crm-p-prob'), value:num('crm-p-value'), source:crmV('crm-p-source')||null, est_start:crmV('crm-p-start')||null, est_end:crmV('crm-p-end')||null,
+  const row = { title, status, priority: crmV('crm-p-pri') ? Number(crmV('crm-p-pri')) : null, probability:num('crm-p-prob'), value:num('crm-p-value'), source:crmV('crm-p-source')||null, est_start:crmV('crm-p-start')||null, est_end:crmV('crm-p-end')||null,
     next_followup:crmV('crm-p-fu')||null, followup_note:crmV('crm-p-funote')||null, lost_reason:status==='Lost'?crmV('crm-p-lost'):null, scope:crmV('crm-p-scope')||null,
     decision_maker:crmV('crm-p-dm')||null, competitors:crmV('crm-p-comp')||null, renews_yearly:document.getElementById('crm-p-renews').checked, renewal_date:crmV('crm-p-renew')||null, updated_at:new Date().toISOString() };
   if(row.est_start && row.est_end && row.est_end < row.est_start) return crmErr('The end date is before the start date.');

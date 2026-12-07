@@ -464,6 +464,7 @@ main{padding:12px 16px 100px}
     <button class="vtab" id="inv-approval-tab" onclick="Promise.all([loadInvApproval(),loadInvoices()]).then(()=>setView('inv-approval'))">Approvals <span id="inv-approval-badge" class="vtab-badge" style="display:none"></span></button>
     <button class="vtab" id="paybills-tab" onclick="payLoaded=false;setView('paybills')">Approve to Pay</button>
     <button class="vtab" id="vendors-tab" onclick="vendorsLoaded=false;setView('vendors')">Vendors</button>
+    <button class="vtab" id="agreements-tab" onclick="agShowBiz(this)">Consultant Agreements</button>
     <button class="vtab" id="receipts-tab" onclick="receiptsLoaded=false;setView('receipts')" style="display:none">Card Receipts</button>
     <button class="vtab" id="costs-tab" onclick="view='costs';document.querySelectorAll('.vtab').forEach(t=>t.classList.remove('active'));this.classList.add('active');document.getElementById('main-content').innerHTML='';loadCosts().then(()=>renderCosts());syncBizGroup()">Direct Cost</button>
     <button class="vtab" id="costing-tab" onclick="view='costing';document.querySelectorAll('.vtab').forEach(t=>t.classList.remove('active'));this.classList.add('active');document.getElementById('main-content').innerHTML='';Promise.all([loadReports(),loadCosts(),loadLaborRates(),loadPO()]).then(()=>renderCosting());syncBizGroup()">WIP</button>
@@ -493,6 +494,7 @@ main{padding:12px 16px 100px}
     <button class="vtab" data-pm="mywork" onclick="pmShow('mywork')">My Work</button>
     <button class="vtab" data-pm="projects" onclick="pmShow('projects')">Projects</button>
     <button class="vtab" data-pm="team" onclick="pmShow('team')">Directory</button>
+    <button class="vtab" data-pm="agreements" onclick="pmShow('agreements')">Agreements</button>
     <button class="vtab" data-pm="calendar" onclick="pmShow('calendar')">Calendar</button>
     <button class="vtab" data-pm="timeline" onclick="pmShow('timeline')">Timeline</button>
     <button class="vtab" data-pm="workload" onclick="pmShow('workload')">Workload</button>
@@ -4264,6 +4266,7 @@ async function pmLoad(force){
     pm.loaded = true; pm.error = '';
     // Load new features
     await Promise.all([pmLoadTeamMembers(), pmLoadCoordinationItems(), pmLoadDesignDeliverables(), pmLoadDirectory()]);
+    if(!pmLimited()) await agLoad(true).catch(e=>console.warn('agreements', e));
     pm.items = pm.items.filter(pmCanSee);
     if(!pm.sel || !pmProject(pm.sel)){ const first = pm.projects.find(x=>x.status!=='Complete'); pm.sel = first ? first.id : (pm.projects[0]||{}).id || null; }
   }catch(e){
@@ -4420,6 +4423,7 @@ function dirOpenOrg(id){
     <div style="display:flex;justify-content:space-between;align-items:center;margin:14px 0 6px"><b style="font-size:13px">People</b><button class="pm-btn" onclick="dirEditContact('${id}')">+ Person</button></div>
     ${ppl.map(c=>`<div class="pm-row" style="padding:6px 4px;cursor:pointer" onclick="dirOpenContact('${c.id}')"><span style="flex:1"><b>${pmEsc(c.name)}</b>${c.title||c.role?` <span style="color:var(--text-3);font-size:12px">${pmEsc([c.title,c.role].filter(Boolean).join(' · '))}</span>`:''}</span>
       <span style="font-size:12px;color:var(--text-2)">${c.phone?pmEsc(c.phone):''}${c.phone&&c.email?' · ':''}${c.email?pmEsc(c.email):''}</span></div>`).join('') || '<div style="font-size:12px;color:var(--text-3)">No people yet.</div>'}
+    ${AG.loaded && !pmLimited() && AG.list.some(a=>a.org_id===id) ? `<b style="font-size:13px;display:block;margin:14px 0 6px">Signed agreements</b>${AG.list.filter(a=>a.org_id===id).map(a=>`<div class="pm-row" style="padding:5px 4px;cursor:pointer" onclick="agOpen('${a.id}')"><span style="flex:1">${pmEsc((agProj(a.project_id)||{}).name||'Not tied to a project')} · ${pmEsc(a.title)}</span><span style="white-space:nowrap;font-size:12px">${agMoney(a.amount)}</span> ${agChip(a)}</div>`).join('')}` : ''}
     <b style="font-size:13px;display:block;margin:14px 0 6px">Projects</b>
     ${projs.map(p=>`<div class="pm-row" style="padding:5px 4px;cursor:pointer" onclick="document.getElementById('pm-overlay').remove();pm.sel='${p.id}';pmShow('projects')"><span class="pm-dot" style="background:${pmEsc(p.color)}"></span><span style="flex:1">${pmEsc(p.name)}</span><span style="font-size:11px;color:var(--text-3)">${pmEsc(p.status)}</span></div>`).join('') || '<div style="font-size:12px;color:var(--text-3)">Not on any project yet. Add them from a project’s 👥 Team.</div>'}
     ${logs.length?`<b style="font-size:13px;display:block;margin:14px 0 6px">Recent log</b>${logs.map(plogRow).join('')}`:''}`, 760);
@@ -4757,6 +4761,266 @@ async function pmDecHistory(id, projectId){
     <div style="font-size:11px;color:var(--text-3);margin-top:10px">Changes before Dec 4, 2026 weren’t tracked field by field.</div>
     <div style="display:flex;justify-content:flex-end;margin-top:12px"><button class="pm-btn" onclick="pmOpenDecisions('${projectId}')">Back</button></div>`, 620);
 }
+// ═════════════════════════════════════════════════════════════════════════════
+// CONSULTANT AGREEMENTS (Dec 7): every signed proposal with a consultant / sub:
+// what we agreed to, when it was signed (executed), the signed copy, and what's been billed and paid
+// (from the QuickBooks bills that sync into qb_bills). Shown in Design → Agreements, on each project,
+// on the consultant's Directory card, and in Business Ops → Accounts Payable → Consultant Agreements.
+// ═════════════════════════════════════════════════════════════════════════════
+const AG_STATUS = ['Proposed','Signed','Complete','Cancelled'];
+const AG_FEE_TYPES = ['Lump sum','Not to exceed','Hourly','Unit price'];
+let AG = { loaded:false, list:[], links:[], bills:[], projects:[], orgs:[], contacts:[], vendorNames:[], f:{ q:'', show:'open', project:'' } };
+
+async function agLoad(force){
+  if(AG.loaded && !force) return;
+  const get = p=>sbFetch('GET', '/rest/v1/'+p).catch(e=>{ console.warn('agreements', p, e); return []; });
+  const [list, links, projects, orgs, contacts, names] = await Promise.all([
+    get('consultant_agreements?select=*&order=signed_on.desc.nullslast,created_at.desc'),
+    get('agreement_bills?select=*'),
+    (typeof pm!=='undefined' && pm.projects && pm.projects.length) ? Promise.resolve(pm.projects) : get('pm_projects?select=id,name,color,status,client&order=name.asc'),
+    (typeof pm!=='undefined' && pm.dir && pm.dir.orgs && pm.dir.orgs.length) ? Promise.resolve(pm.dir.orgs) : get('crm_orgs?select=id,name,type,vendor_id,archived&order=name.asc&limit=5000'),
+    (typeof pm!=='undefined' && pm.dir && pm.dir.contacts && pm.dir.contacts.length) ? Promise.resolve(pm.dir.contacts) : get('crm_contacts?select=id,org_id,name,title,email,phone,archived&limit=10000'),
+    get('qb_bills?select=vendor_name&limit=5000'),
+  ]);
+  AG.list = list||[]; AG.links = links||[]; AG.projects = projects||[]; AG.orgs = orgs||[]; AG.contacts = contacts||[];
+  AG.vendorNames = [...new Set((names||[]).map(b=>(b.vendor_name||'').trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
+  // every QuickBooks bill from the vendors these agreements name (linked or not)
+  const vn = [...new Set(AG.list.flatMap(a=>a.qb_vendor_names||[]))];
+  AG.bills = [];
+  for(let i=0;i<vn.length;i+=40){
+    const part = vn.slice(i,i+40).map(n=>'"'+n.replace(/"/g,'\\"')+'"').join(',');
+    AG.bills.push(...(await get(`qb_bills?vendor_name=in.(${encodeURIComponent(part)})&select=qb_bill_id,doc_number,vendor_name,txn_date,due_date,total,balance,paid_on,memo,private_note&order=txn_date.desc&limit=2000`) || []));
+  }
+  AG.loaded = true;
+}
+const agEsc = s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const agMoney = n=>n==null||n==='' ? '—' : '$'+Number(n).toLocaleString('en-US',{minimumFractionDigits:0,maximumFractionDigits:2});
+const agDate = d=>d ? new Date(String(d).slice(0,10)+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}) : '';
+const agOrg = id=>AG.orgs.find(o=>o.id===id);
+const agProj = id=>AG.projects.find(p=>p.id===id);
+const agContact = id=>AG.contacts.find(c=>c.id===id);
+const agBill = id=>AG.bills.find(b=>String(b.qb_bill_id)===String(id));
+function agMoneyOf(a){
+  const bills = AG.links.filter(l=>l.agreement_id===a.id).map(l=>agBill(l.qb_bill_id)).filter(Boolean);
+  const billed = bills.reduce((s,b)=>s+(Number(b.total)||0),0), owed = bills.reduce((s,b)=>s+(Number(b.balance)||0),0);
+  return { bills, billed, paid: billed-owed, owed, left: Math.max(0,(Number(a.amount)||0)-billed) };
+}
+// Where it stands, in plain words
+function agStage(a){
+  const m = agMoneyOf(a), amt = Number(a.amount)||0;
+  if(a.status==='Cancelled') return ['Cancelled','#e5e7eb','#374151'];
+  if(a.status==='Proposed' || !a.signed_on) return ['Not signed yet','#fef3c7','#92400e'];
+  if(amt && m.billed>=amt-0.005 && m.owed<0.005) return ['Paid in full','#dcfce7','#166534'];
+  if(m.owed>0.005) return [`${agMoney(m.owed)} owed`,'#fee2e2','#991b1b'];
+  if(m.billed>0) return ['Billed · paid so far','#e0f2fe','#075985'];
+  if(a.status==='Complete') return ['Work done · not billed yet','#ede9fe','#5b21b6'];
+  return ['Signed · not billed yet','#e0f2fe','#075985'];
+}
+const agChip = a=>{ const [l,bg,fg] = agStage(a); return `<span style="display:inline-block;padding:2px 8px;border-radius:99px;font-size:11px;font-weight:600;background:${bg};color:${fg};white-space:nowrap">${agEsc(l)}</span>`; };
+// QuickBooks bills from this consultant that aren't tied to any agreement yet, from 30 days before signing on
+function agSuggestBills(a){
+  const linked = new Set(AG.links.map(l=>String(l.qb_bill_id))), names = new Set(a.qb_vendor_names||[]);
+  const from = a.signed_on ? new Date(new Date(a.signed_on+'T12:00:00').getTime()-30*864e5).toISOString().slice(0,10) : '0000';
+  return AG.bills.filter(b=>names.has(b.vendor_name) && !linked.has(String(b.qb_bill_id)) && String(b.txn_date||'')>=from);
+}
+// Best-guess QuickBooks vendor names for a directory organization ("GPRS" ↔ "Ground Penetrating Radar Systems, Inc.")
+function agGuessVendorNames(org){
+  if(!org) return [];
+  const words = s=>String(s||'').toLowerCase().replace(/&/g,' and ').replace(/[^a-z0-9 ]+/g,' ').split(/\s+/).filter(w=>w && !['llc','inc','co','company','the','and','of','pllc','ltd','corp','group'].includes(w));
+  const acro = s=>words(s).map(w=>w[0]).join('');
+  const ow = words(org.name), first = ow[0]||'', oa = acro(org.name), paren = (String(org.name).match(/\(([^)]+)\)/)||[])[1];
+  return AG.vendorNames.filter(n=>{ const nw = words(n);
+    return (first.length>3 && nw[0] && (nw[0].startsWith(first.slice(0,5)) || first.startsWith(nw[0].slice(0,5)))) || (oa.length>2 && acro(n)===oa) || (first.length>2 && acro(n)===first) || (ow.includes(nw.join(''))) || (paren && acro(paren)===nw.join('')) || (nw.length===1 && nw[0].length>2 && acro(org.name).startsWith(nw[0])); });
+}
+
+// ── Lists ──
+function agRowsHtml(rows, opts){
+  opts = opts||{};
+  if(!rows.length) return `<div style="font-size:13px;color:var(--text-3);padding:10px 0">${opts.empty||'No agreements yet.'}</div>`;
+  return `<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px">
+    <thead><tr style="text-align:left;color:var(--text-3);font-size:11px;text-transform:uppercase;letter-spacing:.3px">
+      <th style="padding:6px 8px">Consultant</th><th style="padding:6px 8px">What</th>${opts.noProject?'':'<th style="padding:6px 8px">Project</th>'}
+      <th style="padding:6px 8px">Signed</th><th style="padding:6px 8px;text-align:right">Agreed</th><th style="padding:6px 8px;text-align:right">Billed</th><th style="padding:6px 8px;text-align:right">Paid</th><th style="padding:6px 8px">Where it stands</th></tr></thead>
+    <tbody>${rows.map(a=>{ const m = agMoneyOf(a), o = agOrg(a.org_id), p = agProj(a.project_id);
+      return `<tr onclick="agOpen('${a.id}')" style="cursor:pointer;border-top:1px solid var(--border)">
+        <td style="padding:8px;font-weight:600;white-space:nowrap">${agEsc(o?o.name:'—')}</td>
+        <td style="padding:8px;max-width:340px">${agEsc(a.title)}${a.ref_no?` <span style="color:var(--text-3);font-size:11px">${agEsc(a.ref_no)}</span>`:''}${a.file_path?'':' <span title="No signed copy attached" style="color:#b45309;font-size:11px">· no signed copy</span>'}</td>
+        ${opts.noProject?'':`<td style="padding:8px;white-space:nowrap">${p?agEsc(p.name):'<span style="color:var(--text-3)">Not tied to a project</span>'}</td>`}
+        <td style="padding:8px;white-space:nowrap">${a.signed_on?agDate(a.signed_on):'<span style="color:#b45309">not yet</span>'}</td>
+        <td style="padding:8px;text-align:right;white-space:nowrap">${agMoney(a.amount)}</td>
+        <td style="padding:8px;text-align:right;white-space:nowrap">${m.billed?agMoney(m.billed):'<span style="color:var(--text-3)">—</span>'}</td>
+        <td style="padding:8px;text-align:right;white-space:nowrap">${m.paid?agMoney(m.paid):'<span style="color:var(--text-3)">—</span>'}</td>
+        <td style="padding:8px">${agChip(a)}${agSuggestBills(a).length?` <span title="QuickBooks has bills from this consultant that aren't tied to an agreement yet" style="font-size:11px;color:#b45309">· ${agSuggestBills(a).length} new bill${agSuggestBills(a).length===1?'':'s'} to check</span>`:''}</td></tr>`; }).join('')}</tbody>
+    ${rows.length>1?(()=>{ const t = rows.filter(a=>a.status!=='Cancelled').reduce((s,a)=>{ const m = agMoneyOf(a); s.a+=Number(a.amount)||0; s.b+=m.billed; s.p+=m.paid; return s; },{a:0,b:0,p:0});
+      return `<tfoot><tr style="border-top:2px solid var(--border-2);font-weight:700"><td style="padding:8px" colspan="${opts.noProject?3:4}">Total${rows.some(a=>a.status==='Cancelled')?' (not counting cancelled)':''}</td><td style="padding:8px;text-align:right">${agMoney(t.a)}</td><td style="padding:8px;text-align:right">${agMoney(t.b)}</td><td style="padding:8px;text-align:right">${agMoney(t.p)}</td><td style="padding:8px;font-weight:400;font-size:12px;color:var(--text-2)">${agMoney(Math.max(0,t.a-t.b))} not billed yet</td></tr></tfoot>`; })():''}
+  </table></div>`;
+}
+function agPageHtml(){
+  const f = AG.f, q = f.q.toLowerCase();
+  const isOpen = a=>a.status!=='Cancelled' && agStage(a)[0]!=='Paid in full';
+  const rows = AG.list.filter(a=>(f.show==='all' || (f.show==='open'?isOpen(a):f.show==='unsigned'?(!a.signed_on||a.status==='Proposed'):f.show==='owed'?agMoneyOf(a).owed>0.005:true))
+    && (!f.project || (f.project==='none' ? !a.project_id : a.project_id===f.project))
+    && (!q || [a.title,a.ref_no,(agOrg(a.org_id)||{}).name,(agProj(a.project_id)||{}).name].join(' ').toLowerCase().includes(q)));
+  const chip = (k,l)=>`<button class="pm-btn" style="font-size:12px;${f.show===k?'background:var(--green-dark,#1b5e20);color:#fff;border-color:transparent':''}" onclick="AG.f.show='${k}';agRefresh()">${l}</button>`;
+  const projIds = [...new Set(AG.list.map(a=>a.project_id).filter(Boolean))];
+  return `<div class="pm-card" style="margin-bottom:12px">
+      <div style="display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap">
+        <div style="flex:1;min-width:260px"><div style="font-size:18px;font-weight:700">📑 Consultant agreements</div>
+          <div style="font-size:12px;color:var(--text-3)">Every proposal we sign with a consultant or sub: what we agreed to, when it was signed, the signed copy, and what’s been billed and paid in QuickBooks.</div></div>
+        <button class="pm-btn primary" onclick="agEdit()">+ Agreement</button>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;align-items:center">
+        ${chip('open','Open')}${chip('unsigned','Not signed yet')}${chip('owed','Bills owed')}${chip('all','All')}
+        <select class="pm-in" style="width:auto" onchange="AG.f.project=this.value;agRefresh()"><option value="">All projects</option>${projIds.map(id=>`<option value="${id}"${f.project===id?' selected':''}>${agEsc((agProj(id)||{}).name||'?')}</option>`).join('')}<option value="none"${f.project==='none'?' selected':''}>Not tied to a project</option></select>
+        <input class="pm-in" id="ag-q" style="flex:1;min-width:180px" placeholder="Search consultant, project, quote #…" value="${agEsc(f.q)}" oninput="AG.f.q=this.value;clearTimeout(AG._t);AG._t=setTimeout(()=>{agRefresh();const i=document.getElementById('ag-q');if(i){i.focus();i.setSelectionRange(i.value.length,i.value.length)}},250)">
+      </div></div>
+    <div class="pm-card" style="padding:6px 8px">${agRowsHtml(rows, { empty: AG.list.length ? 'Nothing matches.' : 'No agreements yet. Add one when a proposal is signed.' })}</div>`;
+}
+// Project workspace section
+function agProjectHtml(projectId){
+  if(!AG.loaded || (typeof pmLimited==='function' && pmLimited())) return '';
+  const rows = AG.list.filter(a=>a.project_id===projectId);
+  return `<div style="border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:12px">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px">
+      <div style="font-weight:600;font-size:14px">📑 Consultant agreements</div>
+      <button class="pm-btn" style="font-size:11px" onclick="agEdit(null,{project_id:'${projectId}'})">+ Agreement</button></div>
+    ${rows.length ? rows.map(a=>{ const m = agMoneyOf(a), o = agOrg(a.org_id);
+        return `<div class="pm-row" style="padding:8px 4px;cursor:pointer;align-items:flex-start;gap:10px" onclick="agOpen('${a.id}')">
+          <div style="flex:1;min-width:0"><div><b>${agEsc(o?o.name:'—')}</b> <span style="font-size:13px">${agEsc(a.title)}</span></div>
+            <div style="font-size:11px;color:var(--text-3)">${a.signed_on?'Signed '+agDate(a.signed_on):'<span style="color:#b45309">Not signed yet</span>'}${a.ref_no?' · '+agEsc(a.ref_no):''}${a.file_path?' · 📎 signed copy':' · <span style="color:#b45309">no signed copy</span>'}${m.billed?` · ${agMoney(m.billed)} billed, ${agMoney(m.paid)} paid`:''}</div></div>
+          <div style="text-align:right;white-space:nowrap"><div style="font-weight:600">${agMoney(a.amount)}</div>${agChip(a)}</div></div>`; }).join('')
+      + (rows.length>1 ? (()=>{ const live = rows.filter(a=>a.status!=='Cancelled'), t = live.reduce((s,a)=>{ const m = agMoneyOf(a); s.a+=Number(a.amount)||0; s.b+=m.billed; s.p+=m.paid; return s; },{a:0,b:0,p:0});
+          return `<div style="display:flex;justify-content:space-between;border-top:2px solid var(--border-2);padding:8px 4px 0;font-size:13px"><b>Committed to consultants: ${agMoney(t.a)}</b><span>${agMoney(t.b)} billed · ${agMoney(t.p)} paid · ${agMoney(Math.max(0,t.a-t.b))} not billed yet</span></div>`; })() : '')
+      : '<div style="font-size:12px;color:var(--text-3)">No signed proposals logged for this project yet. Add each one when it’s signed, with the signed PDF.</div>'}</div>`;
+}
+function agRefresh(){
+  if(typeof view!=='undefined' && view==='agreements'){ const el = document.getElementById('main-content'); if(el) el.innerHTML = `<div class="pm-narrow" style="max-width:1250px;margin:0 auto;padding:14px 12px 80px">${agPageHtml()}</div>`; return; }
+  if(typeof pmRender==='function' && typeof pm!=='undefined' && pm.loaded) pmRender();
+}
+async function agShowBiz(btn){
+  view = 'agreements';
+  document.querySelectorAll('.vtab').forEach(t=>t.classList.remove('active')); if(btn) btn.classList.add('active');
+  if(typeof pmStyles==='function') pmStyles();
+  const el = document.getElementById('main-content'); el.innerHTML = '<div style="padding:40px;text-align:center;color:var(--text-3)">Loading agreements…</div>';
+  await agLoad(true); agRefresh(); if(typeof syncBizGroup==='function') syncBizGroup();
+}
+
+// ── One agreement ──
+function agOpen(id){
+  const a = AG.list.find(x=>x.id===id); if(!a) return;
+  const o = agOrg(a.org_id), p = agProj(a.project_id), c = agContact(a.contact_id), m = agMoneyOf(a), sugg = agSuggestBills(a), amt = Number(a.amount)||0;
+  const pct = amt ? Math.min(100, Math.round(m.billed/amt*100)) : 0, ppct = amt ? Math.min(100, Math.round(m.paid/amt*100)) : 0;
+  const billRow = (b, linked)=>`<div style="display:flex;gap:8px;align-items:center;padding:6px 0;border-top:1px solid var(--border);font-size:13px">
+      <span style="flex:1">Bill <b>${agEsc(b.doc_number||b.qb_bill_id)}</b> · ${agDate(b.txn_date)} · ${agMoney(b.total)} <span style="color:var(--text-3);font-size:11px">${agEsc(b.vendor_name)}${b.memo?' · '+agEsc(String(b.memo).slice(0,60)):''}</span></span>
+      ${linked ? (Number(b.balance)>0.005 ? `<span style="color:#991b1b;font-size:12px">${agMoney(b.balance)} owed${b.due_date?' · due '+agDate(b.due_date):''}</span>` : `<span style="color:#166534;font-size:12px">✓ Paid${b.paid_on?' '+agDate(b.paid_on):''}</span>`) : ''}
+      ${linked ? `<a style="cursor:pointer;color:var(--text-3);font-size:12px" title="Not for this agreement" onclick="agUnlink('${a.id}','${b.qb_bill_id}')">✕</a>` : `<button class="pm-btn" style="font-size:11px" onclick="agLink('${a.id}','${b.qb_bill_id}')">It’s for this agreement</button>`}</div>`;
+  pmModal(`<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">
+      <div><div class="sheet-title" style="margin-bottom:2px">${agEsc(o?o.name:'Agreement')}</div>
+        <div style="font-size:13px;color:var(--text-2)">${p?agEsc(p.name):'Not tied to a project'}${a.ref_no?' · '+agEsc(a.ref_no):''}${c?' · '+agEsc(c.name):''}</div></div>
+      <div style="display:flex;gap:6px">${agChip(a)}<button class="pm-btn" onclick="agEdit('${a.id}')">Edit</button><button class="pm-btn" onclick="document.getElementById('pm-overlay').remove()">✕</button></div></div>
+    <div style="font-size:14px;margin:10px 0">${agEsc(a.title)}</div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;font-size:13px;background:var(--bg);border-radius:8px;padding:10px">
+      <div><div class="pm-lbl">Agreed</div><b>${agMoney(a.amount)}</b> <span style="color:var(--text-3)">${agEsc(a.fee_type||'')}</span></div>
+      <div><div class="pm-lbl">Proposal dated</div>${a.proposal_date?agDate(a.proposal_date):'—'}</div>
+      <div><div class="pm-lbl">Signed (executed)</div>${a.signed_on?`✓ ${agDate(a.signed_on)}${a.signed_by?' · '+agEsc(a.signed_by):''}`:'<span style="color:#b45309">Not signed yet</span>'}</div>
+      <div><div class="pm-lbl">Payment terms</div>${agEsc(a.payment_terms||'—')}</div>
+    </div>
+    ${a.optional_items?`<div style="font-size:13px;margin-top:8px"><b>Options / add-ons:</b> ${agEsc(a.optional_items)}</div>`:''}
+    ${a.notes?`<div style="font-size:13px;margin-top:6px;white-space:pre-wrap;color:var(--text-2)">${agEsc(a.notes)}</div>`:''}
+    <div style="margin-top:10px;font-size:13px">${a.file_path?`📎 <a style="cursor:pointer;color:var(--green-dark)" onclick="agOpenFile('${a.id}')">${agEsc(a.file_name||'Signed proposal')}</a> <span style="color:var(--text-3);font-size:11px">· <label style="cursor:pointer;color:var(--green-dark)">replace<input type="file" accept="application/pdf,image/*" style="display:none" onchange="agUploadFile('${a.id}',this.files[0])"></label></span>`
+      :`<span style="color:#b45309">No signed copy attached.</span> <label class="pm-btn" style="display:inline-block;font-size:12px;margin-left:6px">📎 Attach the signed PDF<input type="file" accept="application/pdf,image/*" style="display:none" onchange="agUploadFile('${a.id}',this.files[0])"></label>`}</div>
+    <div style="margin-top:14px"><div style="display:flex;justify-content:space-between;font-size:13px"><b>Billed and paid</b><span>${agMoney(m.billed)} billed · ${agMoney(m.paid)} paid · ${agMoney(m.left)} not billed yet</span></div>
+      <div style="position:relative;height:8px;background:#e5e7eb;border-radius:99px;margin:6px 0;overflow:hidden" title="Light = billed, dark = paid"><div style="position:absolute;inset:0 auto 0 0;width:${pct}%;background:#93c5fd"></div><div style="position:absolute;inset:0 auto 0 0;width:${ppct}%;background:#16a34a"></div></div>
+      ${amt && m.billed>amt+0.005?`<div style="font-size:12px;color:#991b1b;margin-bottom:4px">Billed ${agMoney(m.billed-amt)} more than the agreed ${agMoney(amt)}. Check it against the proposal before paying.</div>`:''}
+      ${m.bills.map(b=>billRow(b,true)).join('') || '<div style="font-size:12px;color:var(--text-3)">No QuickBooks bills tied to this agreement yet.</div>'}
+    </div>
+    ${sugg.length?`<div style="margin-top:12px;padding:8px 10px;border:1px solid #fde68a;background:#fffbeb;border-radius:8px"><div style="font-size:13px;font-weight:600">New bills from ${agEsc((a.qb_vendor_names||[]).join(' / '))} in QuickBooks: are any of these for this agreement?</div>${sugg.map(b=>billRow(b,false)).join('')}</div>`
+      : (a.qb_vendor_names||[]).length ? `<div style="font-size:11px;color:var(--text-3);margin-top:8px">Watching QuickBooks bills from: ${agEsc(a.qb_vendor_names.join(', '))}</div>` : `<div style="font-size:12px;color:#b45309;margin-top:8px">Not connected to a QuickBooks vendor yet, so bills won’t show up here. <a style="cursor:pointer;color:var(--green-dark)" onclick="agEdit('${a.id}')">Pick the vendor</a></div>`}
+    <div style="font-size:11px;color:var(--text-3);margin-top:12px">Logged by ${agEsc(String(a.created_by||'').split('@')[0]||'—')}${a.created_at?' · '+agDate(a.created_at):''}. Bills come from QuickBooks automatically; paid means QuickBooks shows no balance.</div>`, 760);
+}
+function agEdit(id, preset){
+  const a = id ? AG.list.find(x=>x.id===id) : Object.assign({ status:'Signed', fee_type:'Lump sum', signed_by: (typeof qqPreparedName==='function' ? qqPreparedName((currentUser||{}).email) : ''), signed_on: new Date().toISOString().slice(0,10) }, preset||{});
+  const cons = AG.orgs.filter(o=>!o.archived && ['Consultant / engineer','Subcontractor','Vendor / supplier','Contractor / partner'].includes(o.type)).sort((x,y)=>x.name.localeCompare(y.name));
+  const sel = (idn, opts, cur)=>`<select id="${idn}" class="pm-in">${opts.map(([v,l])=>`<option value="${agEsc(v)}"${String(cur||'')===String(v)?' selected':''}>${agEsc(l)}</option>`).join('')}</select>`;
+  const vn = a.qb_vendor_names && a.qb_vendor_names.length ? a.qb_vendor_names : agGuessVendorNames(agOrg(a.org_id));
+  pmModal(`<div class="sheet-title">${id?'Edit agreement':'New agreement'}</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+      <div><div class="pm-lbl">Consultant</div>${sel('ag-org', [['','Pick from the directory…'], ...cons.map(o=>[o.id,o.name])], a.org_id)}
+        <div style="font-size:11px;margin-top:2px;color:var(--text-3)">Not listed? ${typeof pm!=='undefined' && pm.dir && pm.dir.orgs && pm.dir.orgs.length ? `<a style="cursor:pointer;color:var(--green-dark)" onclick="dirEditOrg()">Add them to the Directory</a> first.` : 'Add them in Design → Directory first.'}</div></div>
+      <div><div class="pm-lbl">Project</div>${sel('ag-proj', [['','Not tied to a project'], ...AG.projects.filter(p=>p.status!=='Archived').map(p=>[p.id,p.name])], a.project_id)}</div>
+      <div style="grid-column:1/-1"><div class="pm-lbl">What we agreed to (scope, short)</div><input id="ag-title" class="pm-in" value="${agEsc(a.title||'')}" placeholder="e.g. Topo survey + civil CDs for baseball, softball and multipurpose field"></div>
+      <div><div class="pm-lbl">Fee</div><input id="ag-amt" class="pm-in" type="number" step="0.01" value="${a.amount??''}" placeholder="35000"></div>
+      <div><div class="pm-lbl">Fee type</div>${sel('ag-fee', AG_FEE_TYPES.map(t=>[t,t]), a.fee_type)}</div>
+      <div><div class="pm-lbl">Their quote / proposal #</div><input id="ag-ref" class="pm-in" value="${agEsc(a.ref_no||'')}"></div>
+      <div><div class="pm-lbl">Proposal date</div><input id="ag-pdate" type="date" class="pm-in" value="${agEsc(a.proposal_date||'')}"></div>
+      <div><div class="pm-lbl">Signed on</div><input id="ag-signed" type="date" class="pm-in" value="${agEsc(a.signed_on||'')}"></div>
+      <div><div class="pm-lbl">Signed by (us)</div><input id="ag-by" class="pm-in" value="${agEsc(a.signed_by||'')}"></div>
+      <div><div class="pm-lbl">Status</div>${sel('ag-status', AG_STATUS.map(s=>[s, s==='Complete'?'Complete (work done)':s]), a.status)}</div>
+      <div><div class="pm-lbl">Payment terms</div><input id="ag-terms" class="pm-in" value="${agEsc(a.payment_terms||'')}" placeholder="Net 30"></div>
+      <div style="grid-column:1/-1"><div class="pm-lbl">Options or add-ons we accepted (optional)</div><input id="ag-opt" class="pm-in" value="${agEsc(a.optional_items||'')}" placeholder="e.g. CAD drawing $1,900 (initialed)"></div>
+      <div style="grid-column:1/-1"><div class="pm-lbl">Notes: exclusions, conditions, anything to remember</div><textarea id="ag-notes" class="pm-in" rows="3">${agEsc(a.notes||'')}</textarea></div>
+      <div style="grid-column:1/-1"><div class="pm-lbl">Their name in QuickBooks (so bills show up here)</div>
+        <select id="ag-vn" class="pm-in" multiple size="4">${[...new Set([...vn, ...AG.vendorNames])].map(n=>`<option${vn.includes(n)?' selected':''}>${agEsc(n)}</option>`).join('')}</select>
+        <div style="font-size:11px;color:var(--text-3)">Ctrl/⌘-click to pick more than one. Leave empty if they haven’t billed us before; you can set it later.</div></div>
+      ${id?'':`<div style="grid-column:1/-1"><div class="pm-lbl">Signed proposal (PDF)</div><input type="file" id="ag-file" accept="application/pdf,image/*"></div>`}
+    </div>
+    <div id="ag-err" style="color:#b91c1c;font-size:12px;margin-top:8px"></div>
+    <div style="display:flex;justify-content:space-between;gap:8px;margin-top:14px">
+      <div>${id && dirCanArchive && dirCanArchive()?`<button class="pm-btn" style="color:#b91c1c" onclick="agDelete('${id}')">Delete</button>`:''}</div>
+      <div style="display:flex;gap:8px"><button class="pm-btn" onclick="${id?`agOpen('${id}')`:"document.getElementById('pm-overlay').remove()"}">Cancel</button><button class="pm-btn primary" id="ag-save" onclick="agSave(${id?`'${id}'`:'null'})">Save</button></div></div>`, 720);
+  const orgSel = document.getElementById('ag-org');
+  orgSel.onchange = ()=>{ const guess = agGuessVendorNames(agOrg(orgSel.value)); [...document.getElementById('ag-vn').options].forEach(op=>op.selected = guess.includes(op.value)); };
+}
+async function agSave(id){
+  const g = k=>(document.getElementById(k).value||'').trim(), err = document.getElementById('ag-err'), btn = document.getElementById('ag-save');
+  const row = { org_id:g('ag-org')||null, project_id:g('ag-proj')||null, title:g('ag-title'), amount:g('ag-amt')===''?null:Number(g('ag-amt')), fee_type:g('ag-fee'),
+    ref_no:g('ag-ref')||null, proposal_date:g('ag-pdate')||null, signed_on:g('ag-signed')||null, signed_by:g('ag-by')||null, status:g('ag-status'),
+    payment_terms:g('ag-terms')||null, optional_items:g('ag-opt')||null, notes:g('ag-notes')||null,
+    qb_vendor_names:[...document.getElementById('ag-vn').selectedOptions].map(o=>o.value), updated_at:new Date().toISOString() };
+  if(!row.org_id){ err.textContent = 'Pick the consultant.'; return; }
+  if(!row.title){ err.textContent = 'Say what we agreed to.'; return; }
+  if(row.status==='Signed' && !row.signed_on){ err.textContent = 'Add the date it was signed, or set the status to Proposed.'; return; }
+  const c = AG.contacts.find(x=>x.org_id===row.org_id && !x.archived); if(!id && c) row.contact_id = c.id;
+  btn.disabled = true;
+  try{
+    let a;
+    if(id){ await sbFetch('PATCH', `/rest/v1/consultant_agreements?id=eq.${id}`, row); a = Object.assign(AG.list.find(x=>x.id===id), row); }
+    else { const r = await sbFetch('POST', '/rest/v1/consultant_agreements', { ...row, created_by:(currentUser&&currentUser.email)||'' }); a = r[0]; AG.list.unshift(a); }
+    const f = document.getElementById('ag-file'); if(f && f.files[0]) await agUploadFile(a.id, f.files[0], true);
+    await agLoad(true); agOpen(a.id); agRefresh();
+  }catch(e){ err.textContent = 'Could not save: '+e.message; btn.disabled = false; }
+}
+async function agUploadFile(id, file, quiet){
+  if(!file) return;
+  try{
+    if(typeof ensureFreshToken==='function') await ensureFreshToken();
+    const path = `agreements/${id}/${Date.now()}-${file.name.replace(/[^\w.\- ]+/g,'_')}`;
+    const up = await fetch(`${SUPABASE_URL}/storage/v1/object/${PM_BUCKET}/${encodeURI(path)}`, { method:'POST', headers:{ Authorization:`Bearer ${sbToken()}`, apikey:SUPABASE_KEY, 'Content-Type': file.type||'application/pdf' }, body: await file.arrayBuffer() });
+    if(!up.ok) throw new Error(`upload failed (${up.status})`);
+    await sbFetch('PATCH', `/rest/v1/consultant_agreements?id=eq.${id}`, { file_path:path, file_name:file.name, updated_at:new Date().toISOString() });
+    const a = AG.list.find(x=>x.id===id); if(a){ a.file_path = path; a.file_name = file.name; }
+    if(!quiet){ pmToast('Signed copy attached'); agOpen(id); agRefresh(); }
+  }catch(e){ if(quiet) throw e; alert('Couldn’t attach it: '+e.message); }
+}
+async function agOpenFile(id){
+  const a = AG.list.find(x=>x.id===id); if(!a||!a.file_path) return;
+  const w = window.open('', '_blank');
+  try{ const url = await pmPortalSigned(a.file_path, 600); if(!url) throw new Error('not found'); w.location = url; }catch(e){ w && w.close(); alert('Couldn’t open the file: '+e.message); }
+}
+async function agLink(id, billId){
+  try{ const r = await sbFetch('POST', '/rest/v1/agreement_bills', { agreement_id:id, qb_bill_id:String(billId), linked_by:(currentUser&&currentUser.email)||'' }); AG.links.push(r[0]); agOpen(id); agRefresh(); }
+  catch(e){ alert('Couldn’t link it: '+e.message); }
+}
+async function agUnlink(id, billId){
+  if(!confirm('Take this bill off the agreement? (It stays in QuickBooks.)')) return;
+  try{ await sbFetch('DELETE', `/rest/v1/agreement_bills?agreement_id=eq.${id}&qb_bill_id=eq.${encodeURIComponent(billId)}`); AG.links = AG.links.filter(l=>!(l.agreement_id===id && String(l.qb_bill_id)===String(billId))); agOpen(id); agRefresh(); }
+  catch(e){ alert(e.message); }
+}
+async function agDelete(id){
+  const a = AG.list.find(x=>x.id===id); if(!a || !confirm(`Delete this agreement with ${(agOrg(a.org_id)||{}).name||'the consultant'}? Use status Cancelled instead if it was signed and then called off.`)) return;
+  try{ await sbFetch('DELETE', `/rest/v1/consultant_agreements?id=eq.${id}`); AG.list = AG.list.filter(x=>x.id!==id); document.getElementById('pm-overlay')?.remove(); agRefresh(); }catch(e){ alert(e.message); }
+}
+
 // ── saving ──
 const PM_ITEM_FIELDS = ['project_id','parent_id','type','title','description','owner','priority','status','start_date','due_date','duration_days','length_unit','est_hours','dep_type','dep_lag','dep_wait','started_at','party','party_name','meeting_notes','attendees','fee','billed','invoice_no','billed_on','budget','depends_on','auto_schedule','done_at','sort','assigned_to','private','urgent','assigned_by'];
 function pmClean(it){ const o={}; PM_ITEM_FIELDS.forEach(k=>{ if(k in it) o[k] = (it[k]==='' && !['title','description','owner'].includes(k)) ? null : it[k]; }); return o; }
@@ -5214,7 +5478,7 @@ async function pmPortalNotifySend(){
 let pmLogoLibCache = null;
 async function pmLogoLib(){
   if(pmLogoLibCache) return pmLogoLibCache;
-  const rows = await sbFetch('GET', '/rest/v1/client_logos?select=id,client_name,file_path,file_name,mime&order=client_name.asc,file_name.asc') || [];
+  const rows = await sbFetch('GET', '/rest/v1/client_logos?select=id,client_name,file_path,file_name,mime,size_bytes&order=client_name.asc,file_name.asc') || [];
   return (pmLogoLibCache = rows);
 }
 const PM_LOGO_STOP = new Set(['city','of','the','school','schools','local','high','hs','district','csd','lsd','evsd','for','and','at','field','fields','park','baseball','softball','stadium','project','ohio','oh']);
@@ -5515,6 +5779,7 @@ function pmRender(){
   else if(pm.tab==='workload') el.innerHTML = pmWorkloadHtml();
   else if(pm.tab==='reports'){ el.innerHTML = pmReportsHtml(); setTimeout(pmRpFit, 0); }
   else if(pm.tab==='team') el.innerHTML = pmDirectoryHtml();
+  else if(pm.tab==='agreements') el.innerHTML = `<div class="pm-narrow" style="max-width:1250px">${agPageHtml()}</div>`;
   else el.innerHTML = pmProjectsHtml();
   window.scrollTo(sx, sy);
   if(pm.tab==='timeline') pmGanttAfter(gl, gt);
@@ -7203,6 +7468,7 @@ function pmWorkspaceHtml(p){
     </div>
   </div>
   ${pmProjectTeamHtml(p.id)}
+  ${agProjectHtml(p.id)}
   ${pmCoordinationHtml(p.id)}
   ${pmDesignHtml(p.id)}
   <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;align-items:center">
@@ -12153,7 +12419,7 @@ async function qqSaveClientProfile(){
 }
 
 // Full names for "Prepared by" on quotes (falls back to the tracker display name)
-const QQ_FULL_NAMES = { jake:'Jake Diefenthaler', ryan:'Ryan DeMay', haller:'Dan Haller', gibson:'Ali Gibson', dan:'Dan Trubisky', wes:'Wes Ganobcik', alterman:'Will Alterman' };
+const QQ_FULL_NAMES = { jake:'Jake Diefenthaler', ryan:'Ryan DeMay', haller:'Dan Haller', gibson:'Ali Gibson', dan:'Dan Trubisky', wes:'Wes Ganobcik', alterman:'Will Alterman', brian:'Brian Davis', gilpin:'Robert Gilpin' };
 function qqPreparedName(email){
   const key = String(email||'').toLowerCase().split('@')[0];
   return QQ_FULL_NAMES[key] || (typeof USER_DISPLAY_NAMES!=='undefined' && USER_DISPLAY_NAMES[String(email||'').toLowerCase()]) || (key.charAt(0).toUpperCase()+key.slice(1));
@@ -12270,7 +12536,7 @@ async function qqPickClient(name){
   name = (name||'').trim();
   const c = (qqCustomers||[]).find(x=>x.name.toLowerCase()===name.toLowerCase());
   qq.client = name ? { id: c?c.id:null, name: c?c.name:name } : null;
-  qq.logo = null; qq.color = null; qq.dark = null; qq.prefill = {};
+  qq.logo = null; qq.color = null; qq.dark = null; qq.prefill = {}; qq.logoFrom = null; qq.libMatches = [];
   if(qq.client){
     try{
       const rows = await sbFetch('GET', `/rest/v1/client_profiles?client=eq.${encodeURIComponent(qq.client.name)}&select=*`);
@@ -12280,6 +12546,7 @@ async function qqPickClient(name){
     }catch(e){ console.warn(e); }
     if(c){ if(!qq.prefill.street && c.street) qq.prefill.street=c.street; if(!qq.prefill.city_line && c.city_line) qq.prefill.city_line=c.city_line;
            if(!qq.prefill.contact_email && c.email) qq.prefill.contact_email=c.email; }
+    if(!qq.logo) await qqTryLibraryLogo();   // nothing saved for this exact name: look in the logo library (Jenny's school logos)
   }
   if(qq.d){
     qq.d.client = qq.client ? qq.client.name : '';
@@ -12420,7 +12687,10 @@ function renderQuoteBuilder(){
         <input list="qq-customers" value="${escEst(qq.client?qq.client.name:'')}" ${locked?'disabled':''} placeholder="${qqCustomers===null?'Loading QuickBooks customers…':'Start typing a client name'}" onchange="qqPickClient(this.value)" style="${box}">
       </div>
       ${qq.client?`<div style="display:flex;align-items:center;gap:8px;padding-bottom:4px">
-        ${qq.logo?`<img src="${qq.logo}" style="height:40px;border:1px solid var(--border);border-radius:4px;padding:2px;background:#fff">`:`<span style="font-size:12px;color:#b91c1c">No logo saved</span>`}
+        ${qq.logo?`<img src="${qq.logo}" style="height:40px;border:1px solid var(--border);border-radius:4px;padding:2px;background:#fff" title="${qq.logoFrom?'From the logo library: '+escEst(qq.logoFrom):'Saved for this client'}">${qq.logoFrom?`<span style="font-size:11px;color:var(--text-3)">from the logo library</span>`:''}`
+          :`<span style="font-size:12px;color:#b45309">No logo yet</span>
+            ${locked?'':`<label class="site-chip" style="padding:5px 10px;cursor:pointer;font-size:12px">Upload logo<input type="file" accept="image/*" style="display:none" onchange="qqUploadLogo(this.files[0])"></label>
+            <select onchange="qqUseLibLogo(this.value);this.value=''" class="site-chip" style="padding:5px 8px;font-size:12px;max-width:190px"><option value="">${(qq.libMatches||[]).length>1?'Pick from the logo library…':'From the logo library…'}</option>${(()=>{ const all = [...new Set((pmLogoLibCache||[]).map(l=>l.client_name))], top = qq.libMatches||[]; return [...top, ...all.filter(x=>!top.includes(x))].map(n=>`<option${top.includes(n)?' style="font-weight:700"':''}>${escEst(n)}</option>`).join(''); })()}</select>`}`}
         <span style="font-size:11px;color:${qq.client.id?'#15803d':'#b45309'}">${qq.client.id?'✓ In QuickBooks':'Not a QuickBooks customer yet'}</span>
         ${!qq.client.id && !locked ? `<button onclick="qqAddClientToQb()" class="site-chip" style="padding:5px 10px;font-size:12px">＋ Add to QuickBooks</button>` : ''}
       </div>`:''}
@@ -12561,9 +12831,31 @@ function qqPickItem(i, name){
   qqSaveLocal(); renderQuoteBuilder();
 }
 
+// The logo library is filed by short school names ("Logan Elm"), QuickBooks by full names ("Logan Elm Local Schools").
+// One clear match → use it. Several → offer them. None → upload.
+async function qqTryLibraryLogo(){
+  const name = qq.client && qq.client.name; if(!name) return;
+  let lib; try{ lib = await pmLogoLib(); }catch(e){ return; }
+  const m = pmLogoMatches(lib, name).filter(x=>x.score>=1);
+  qq.libMatches = m.map(x=>x.client);
+  if(m.length===1) await qqUseLibLogo(m[0].client, true);
+}
+async function qqUseLibLogo(libClient, quiet){
+  if(!libClient) return;
+  try{
+    const files = (await pmLogoLib()).filter(l=>l.client_name===libClient).sort((a,b)=>(b.size_bytes||0)-(a.size_bytes||0));
+    const f = files[0]; if(!f) return;
+    const url = await pmPortalSigned(f.file_path, 600); if(!url) throw new Error('not found');
+    const blob = await (await fetch(url)).blob();
+    const r = await qqPrepLogo(new File([blob], f.file_name, { type: blob.type || f.mime || 'image/png' }));
+    qq.logo = r.data; if(r.color) qq.color = r.color; qq.logoFrom = libClient;
+    qqSaveLocal(); renderQuoteBuilder();
+  }catch(e){ if(!quiet) alert('Couldn’t use that logo: '+e.message); else console.warn('library logo', e); }
+}
+
 async function qqUploadLogo(file){
   if(!file) return;
-  try{ const r = await qqPrepLogo(file); qq.logo = r.data; if(r.color) qq.color = r.color;
+  try{ const r = await qqPrepLogo(file); qq.logo = r.data; qq.logoFrom = null; if(r.color) qq.color = r.color;
        else alert('The logo is only black, white or grey. Set the school colors with the color pickers.');
        qqSaveLocal(); renderQuoteBuilder(); }
   catch(e){ alert('Could not read that image.'); }
@@ -13802,9 +14094,9 @@ async function removeOfficeClosure(ids){
 // =================== END OFFICE CLOSED DAYS ===================
 
 // ===================== BUSINESS OPS: grouped tabs =====================
-const BIZ_GROUP_OF = { invoices:'ap', 'inv-approval':'ap', paybills:'ap', vendors:'ap', receipts:'ap', estimates:'ar', receivables:'ar',
+const BIZ_GROUP_OF = { invoices:'ap', 'inv-approval':'ap', paybills:'ap', vendors:'ap', agreements:'ap', receipts:'ap', estimates:'ar', receivables:'ar',
   costs:'jc', costing:'jc', labor:'jc', materials:'jc', pipeline:'jc', po:'jc', clients:'jc' };
-const BIZ_TAB_OF = { invoices:'invoices-tab', 'inv-approval':'inv-approval-tab', paybills:'paybills-tab', vendors:'vendors-tab', receipts:'receipts-tab', estimates:'estimates-tab', receivables:'receivables-tab',
+const BIZ_TAB_OF = { invoices:'invoices-tab', 'inv-approval':'inv-approval-tab', paybills:'paybills-tab', vendors:'vendors-tab', agreements:'agreements-tab', receipts:'receipts-tab', estimates:'estimates-tab', receivables:'receivables-tab',
   costs:'costs-tab', costing:'costing-tab', labor:'labor-tab', materials:'materials-tab', pipeline:'pipeline-tab', po:'po-tab', clients:'clients-tab' };
 const BIZ_DEFAULT = { ap:'inv-approval', ar:'receivables', jc:'costs' };
 let bizGroup = 'ap', bizLast = {};

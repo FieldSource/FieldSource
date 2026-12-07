@@ -9,7 +9,7 @@ exports.handler = async function () {
   let res;
   // Up to 3 passes (~8s each) so a busy hour still finishes; stops as soon as it's caught up.
   for (let i = 0; i < 3; i++) {
-    res = await sync({ httpMethod: 'POST', queryStringParameters: {} });
+    res = await sync({ httpMethod: 'POST', queryStringParameters: {}, internal: true });
     let body = {};
     try { body = JSON.parse(res.body); } catch (e) {}
     console.log('qb-sync pass', i + 1, res.statusCode, res.body.slice(0, 300));

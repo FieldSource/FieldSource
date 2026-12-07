@@ -1,6 +1,8 @@
 // netlify/functions/qb-customers.js
-// Active QuickBooks customers for the quote builder's client dropdown (name, email, billing address).
-// Cached for an hour in app_settings. Logged-in tracker users only. Add ?refresh=1 to bypass the cache.
+// GET: active QuickBooks customers for the quote builder's client dropdown (name, email, billing address).
+//      Cached for an hour in app_settings. Logged-in tracker users only. Add ?refresh=1 to bypass the cache.
+// POST { customer: { name, email, phone, street, city, state, zip } }: adds a new customer to QuickBooks
+//      (Field Source staff only). Refuses if a customer with that exact name already exists.
 
 const SUPABASE_URL = 'https://pldlvtlbgxizbppaliag.supabase.co';
 const SB_KEY = process.env.SUPABASE_SERVICE_KEY;
@@ -46,10 +48,54 @@ async function qbAccess() {
   return t.access_token;
 }
 
+const shape = c => { const a = c.BillAddr || {}; return {
+  id: String(c.Id), name: c.DisplayName,
+  email: (c.PrimaryEmailAddr && c.PrimaryEmailAddr.Address) || '',
+  street: [a.Line1, a.Line2].filter(Boolean).join(', '),
+  city_line: a.City ? `${a.City}, ${a.CountrySubDivisionCode || ''} ${a.PostalCode || ''}`.trim() : '',
+}; };
+
+async function createCustomer(event, user) {
+  if (!/@fieldsourceohio\.com$/i.test(user.email || '')) return json(403, { error: 'Only Field Source staff can add QuickBooks customers.' });
+  const c = (JSON.parse(event.body || '{}').customer) || {};
+  const clean = v => String(v || '').replace(/\s+/g, ' ').trim();
+  const name = clean(c.name).replace(/\s*:\s*/g, ' - ').slice(0, 100);   // QuickBooks names: no colons, 100 characters max
+  if (!name) return json(400, { error: 'Add the customer name.' });
+  const email = clean(c.email);
+  if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return json(400, { error: 'That email address doesn’t look right.' });
+  const realm = (await getSetting('QB_REALM_ID')) || process.env.QB_REALM_ID;
+  const token = await qbAccess();
+  const H = { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json' };
+  // Same name already there (active or not)? Don't make a duplicate.
+  const q = encodeURIComponent(`SELECT * FROM Customer WHERE DisplayName = '${name.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`);
+  const ex = await (await fetch(`${QB_API}/v3/company/${realm}/query?query=${q}&minorversion=73`, { headers: H })).json().catch(() => ({}));
+  const found = (ex.QueryResponse && ex.QueryResponse.Customer) || [];
+  if (found.length) return json(409, { error: found[0].Active === false ? `"${found[0].DisplayName}" is already in QuickBooks but marked inactive. Make it active in QuickBooks instead of adding it again.` : `"${found[0].DisplayName}" is already in QuickBooks.`, existing: shape(found[0]) });
+  const body = { DisplayName: name, CompanyName: name };
+  if (email) body.PrimaryEmailAddr = { Address: email };
+  if (clean(c.phone)) body.PrimaryPhone = { FreeFormNumber: clean(c.phone) };
+  if (clean(c.street) || clean(c.city)) body.BillAddr = { Line1: clean(c.street) || undefined, City: clean(c.city) || undefined, CountrySubDivisionCode: clean(c.state).toUpperCase() || undefined, PostalCode: clean(c.zip) || undefined, Country: 'USA' };
+  if (clean(c.notes)) body.Notes = clean(c.notes).slice(0, 2000);
+  const r = await fetch(`${QB_API}/v3/company/${realm}/customer?minorversion=73`, { method: 'POST', headers: H, body: JSON.stringify(body) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || d.Fault) {
+    const e = (d.Fault && d.Fault.Error && d.Fault.Error[0]) || {};
+    return json(r.status >= 400 && r.status < 500 ? 400 : 502, { error: `QuickBooks said no: ${e.Detail || e.Message || r.status}` });
+  }
+  const made = shape(d.Customer);
+  // Put it straight into the cached list so it shows in the quote builder right away
+  try { const cached = JSON.parse((await getSetting('QB_CUSTOMERS_CACHE')) || 'null');
+    if (cached && cached.customers) { cached.customers.push(made); cached.customers.sort((a, b) => a.name.localeCompare(b.name)); await setSetting('QB_CUSTOMERS_CACHE', JSON.stringify(cached)); } } catch (e) {}
+  console.log('qb customer added', made.id, made.name, 'by', user.email);
+  return json(200, { customer: made });
+}
+
 exports.handler = async function (event) {
   if (!SB_KEY) return json(500, { error: 'Missing SUPABASE_SERVICE_KEY in Netlify' });
   try {
-    if (!(await requireUser(event))) return json(401, { error: 'Please log in to the tracker again.' });
+    const user = await requireUser(event);
+    if (!user) return json(401, { error: 'Please log in to the tracker again.' });
+    if (event.httpMethod === 'POST') return await createCustomer(event, user);
     const refresh = (event.queryStringParameters || {}).refresh === '1';
     if (!refresh) {
       const cached = await getSetting('QB_CUSTOMERS_CACHE');
@@ -64,15 +110,7 @@ exports.handler = async function (event) {
       const d = await r.json().catch(() => ({}));
       if (d.Fault) throw new Error('QuickBooks customer lookup failed');
       const page = (d.QueryResponse && d.QueryResponse.Customer) || [];
-      page.forEach(c => {
-        const a = c.BillAddr || {};
-        customers.push({
-          id: String(c.Id), name: c.DisplayName,
-          email: (c.PrimaryEmailAddr && c.PrimaryEmailAddr.Address) || '',
-          street: [a.Line1, a.Line2].filter(Boolean).join(', '),
-          city_line: a.City ? `${a.City}, ${a.CountrySubDivisionCode || ''} ${a.PostalCode || ''}`.trim() : '',
-        });
-      });
+      page.forEach(c => customers.push(shape(c)));
       if (page.length < 1000) break;
     }
     await setSetting('QB_CUSTOMERS_CACHE', JSON.stringify({ at: Date.now(), customers }));

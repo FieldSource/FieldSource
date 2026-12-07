@@ -89,7 +89,24 @@ async function run(reset) {
   return { synced, payments, hasMore: hasMore || payMore, cursor, payments_cursor: pcursor };
 }
 exports.run = run;
+
+// Who may open this from the web: a Field Source staff login (the tracker's buttons send it),
+// or a link with ?key=<ESTIMATE_SYNC_SECRET>. Scheduled runs and other functions calling it directly are always allowed.
+async function allowedCaller(event) {
+  event = event || {};
+  if (event.internal || !event.httpMethod || /next_run/.test(event.body || '')) return true;
+  const q = event.queryStringParameters || {};
+  if (process.env.ESTIMATE_SYNC_SECRET && q.key === process.env.ESTIMATE_SYNC_SECRET) return true;
+  const h = event.headers || {};
+  const tok = ((h.authorization || h.Authorization || '').match(/^Bearer\s+(.+)$/) || [])[1];
+  if (!tok) return false;
+  const r = await fetch(`${SUPABASE_URL}/auth/v1/user`, { headers: { apikey: process.env.SUPABASE_SERVICE_KEY, Authorization: `Bearer ${tok}` } }).catch(() => null);
+  const u = r && r.ok ? await r.json().catch(() => null) : null;
+  return !!(u && /@fieldsourceohio\.com$/i.test(u.email || ''));
+}
+const NOT_ALLOWED = { statusCode: 403, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ error: 'Sign in to the tracker as Field Source staff (or add ?key=… to the link).' }) };
 exports.handler = async function (event) {
+  if (!(await allowedCaller(event))) return NOT_ALLOWED;
   const json = (code, obj) => ({ statusCode: code, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(obj) });
   if (!SB_KEY) return json(500, { error: 'Missing SUPABASE_SERVICE_KEY' });
   try { return json(200, await run((event.queryStringParameters || {}).reset === '1')); } catch (e) { return json(500, { error: e.message }); }

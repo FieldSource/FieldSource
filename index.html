@@ -458,6 +458,7 @@ main{padding:12px 16px 100px}
     <button class="vtab" data-g="ap" onclick="openBizGroup('ap')">Accounts Payable <span id="biz-ap-badge" class="vtab-badge" style="display:none"></span></button>
     <button class="vtab" data-g="ar" onclick="openBizGroup('ar')">Accounts Receivable</button>
     <button class="vtab" data-g="jc" onclick="openBizGroup('jc')">Job Costs</button>
+    <button class="vtab" data-g="log" id="changelog-group" style="display:none" onclick="clShow(this)">🕘 Change log</button>
   </div>
   <div class="view-bar-row biz-subs">
     <button class="vtab" id="invoices-tab" onclick="loadInvoices().then(()=>setView('invoices'))">Vendor Invoices</button>
@@ -2155,7 +2156,7 @@ function openRateChange(person){
   const o = document.createElement('div'); o.className='modal-overlay centered'; o.id='rate-overlay';
   o.onclick = e=>{ if(e.target===o) o.remove(); };
   o.innerHTML = `<div class="modal-sheet" style="max-width:560px"><div class="sheet-handle"></div>
-    <div class="sheet-title" style="margin-bottom:2px">${esc(person)}: hourly rate</div>
+    <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start"><div class="sheet-title" style="margin-bottom:2px">${esc(person)}: hourly rate</div>${auditIsStaff()?`<button type="button" style="font-size:12px;padding:4px 10px;border:1px solid var(--border-2);border-radius:6px;background:var(--bg);color:var(--text);cursor:pointer;font-family:inherit" onclick="auditHistory('labor_rate_history', ${JSON.stringify(String(person)).replace(/"/g,'&quot;')}, true)">🕘 History</button>`:''}</div>
     <div style="font-size:12px;color:var(--text-3);margin-bottom:12px">Now: <b style="color:var(--text)">${cur?'$'+Number(cur.rate)+'/hr':(laborRates[person]?'$'+laborRates[person]+'/hr':'not set')}</b>${cur&&cur.role?' · '+esc(cur.role):''}${up?` · changes to $${Number(up.rate)}/hr on ${fmt(up.effective_date)}`:''}</div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
       <div><div class="form-label">New rate ($/hr)</div><input id="rc-rate" type="number" min="0" step="0.5" value="${cur?Number(cur.rate):(laborRates[person]||'')}"></div>
@@ -4926,7 +4927,7 @@ function agOpen(id){
   pmModal(`<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">
       <div><div class="sheet-title" style="margin-bottom:2px">${agEsc(o?o.name:'Agreement')}</div>
         <div style="font-size:13px;color:var(--text-2)">${p?agEsc(p.name):'Not tied to a project'}${a.ref_no?' · '+agEsc(a.ref_no):''}${c?' · '+agEsc(c.name):''}</div></div>
-      <div style="display:flex;gap:6px">${agChip(a)}<button class="pm-btn" onclick="agEdit('${a.id}')">Edit</button><button class="pm-btn" onclick="document.getElementById('pm-overlay').remove()">✕</button></div></div>
+      <div style="display:flex;gap:6px">${agChip(a)}${auditBtn('consultant_agreements', a.id)}<button class="pm-btn" onclick="agEdit('${a.id}')">Edit</button><button class="pm-btn" onclick="document.getElementById('pm-overlay').remove()">✕</button></div></div>
     <div style="font-size:14px;margin:10px 0">${agEsc(a.title)}</div>
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;font-size:13px;background:var(--bg);border-radius:8px;padding:10px">
       <div><div class="pm-lbl">Agreed</div><b>${agMoney(a.amount)}</b> <span style="color:var(--text-3)">${agEsc(a.fee_type||'')}</span></div>
@@ -5159,7 +5160,7 @@ function ecRender(){
   pmModal(`<style>.ec-x{font-size:11px;color:var(--text-3)}.ec-warn{font-size:10px;color:#b45309;margin-left:4px}</style>
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">
       <div><div class="sheet-title" style="margin-bottom:2px">🧮 Cost & margin</div><div style="font-size:12px;color:var(--text-3)">${ecEsc(ecTitle())}</div></div>
-      <div style="display:flex;gap:6px">${ecCanRates()?`<button class="pm-btn" onclick="ecRates()">⚙ Rates</button>`:''}<button class="pm-btn" onclick="document.getElementById('pm-overlay').remove()">✕</button></div></div>
+      <div style="display:flex;gap:6px">${EC.target&&EC.target.estimateId?auditBtn('estimate_costs', EC.target.estimateId):''}${ecCanRates()?`<button class="pm-btn" onclick="ecRates()">⚙ Rates</button>`:''}<button class="pm-btn" onclick="document.getElementById('pm-overlay').remove()">✕</button></div></div>
     <div id="ec-summary">${ecSummaryHtml(t,fg,bg)}</div>
     ${EC_CATS.map(([k,l,help])=>{ const rows = s.lines.filter(x=>x.cat===k);
       return `<div style="margin-top:12px"><div style="display:flex;justify-content:space-between;align-items:center"><div><b style="font-size:13px">${l}</b> <span style="font-size:11px;color:var(--text-3)">${help}</span></div>
@@ -9709,7 +9710,7 @@ function openFleetModal(id=null){
     </div>
     <div id="fl-error" style="color:#dc2626;font-size:12px;margin-bottom:8px"></div>
     <div class="sheet-actions">
-      ${loan?`<button class="btn-delete" onclick="deleteFleetLoan('${id}')">Delete</button>`:''}
+      ${loan?`<button class="btn-delete" onclick="deleteFleetLoan('${id}')">Delete</button>`:''}${loan?auditBtn('fleet_loans', id):''}
       <button class="btn-cancel" onclick="document.getElementById('fleet-overlay').remove()">Cancel</button>
       <button class="btn-save" onclick="saveFleetLoan('${id||''}')">Save</button>
     </div>
@@ -10108,6 +10109,7 @@ function openEstimateDetail(id){
       <div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">
         <span style="font-size:11px;font-weight:600;padding:3px 10px;border-radius:99px;background:${sc.bg};color:${sc.text};white-space:nowrap">${escEst(e.status)}</span>
         ${estQuickButtons(e, false)}
+        ${auditBtn('estimates', e.id)}
       </div>
     </div>
 
@@ -10681,7 +10683,8 @@ async function qbSyncNow(){
   document.querySelectorAll('.qb-sync-btn').forEach(b=>{ b.disabled = true; b.textContent = 'Syncing…'; });
   const run = async (fn)=>{ let total = 0;
     for(let i=0; i<5; i++){
-      const r = await fetch('/.netlify/functions/' + fn);
+      if(typeof ensureFreshToken==='function' && currentToken) await ensureFreshToken();
+      const r = await fetch('/.netlify/functions/' + fn, { headers:{ Authorization:'Bearer ' + sbToken() } });
       const d = await r.json().catch(()=>({ error: `error ${r.status}` }));
       if(!r.ok || d.error) throw new Error(d.error || `error ${r.status}`);
       total += Number(d.synced||0) + Number(d.payments||0);
@@ -11567,7 +11570,7 @@ function openVendor(id){
   const docs = vendorDocs.filter(d=>d.vendor_id===v.id);
   const fmt = d=>d?new Date(d+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}):'—';
   billOverlay('vend-overlay', `
-    <div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline"><div class="sheet-title" style="margin-bottom:2px">${esc(v.name)}</div>
+    <div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline"><div class="sheet-title" style="margin-bottom:2px">${esc(v.name)} ${auditBtn('vendors', v.id)}</div>
       <span style="font-size:12px;color:var(--text-3)">${v.reviewed_at?`Reviewed by ${esc(getDisplayName(v.reviewed_by))} ${fmt(String(v.reviewed_at).slice(0,10))}`:'<b style="color:#1d4ed8">New: needs review</b>'}</span></div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px">
       <div><div style="${billLbl}">Category</div><select style="${inp};width:100%" ${canVendAdmin()?'':'disabled title="Only Ali, Jake and Ryan can change this"'} onchange="vendSave('${v.id}',{category:this.value},false)"><option value="">Not categorized</option>${VEND_CATS.map(c=>`<option${v.category===c?' selected':''}>${c}</option>`).join('')}</select></div>
@@ -14399,6 +14402,170 @@ async function removeOfficeClosure(ids){
 }
 // =================== END OFFICE CLOSED DAYS ===================
 
+// =================== CHANGE LOG & HISTORY ===================
+// Every add, change and delete in the tracker is recorded (audit_log, filled by the database itself, kept 2 years).
+// Jake and Ryan see everything on Business Ops → Change log and can put a change back.
+// Other Field Source staff see the History of the records they work on (estimates, agreements, vendors, loans, rates, decisions).
+const AUDIT_ADMINS = ['jake@fieldsourceohio.com','ryan@fieldsourceohio.com'];
+const auditMe = ()=>((currentUser&&currentUser.email)||'').toLowerCase();
+function auditIsAdmin(){ return AUDIT_ADMINS.includes(auditMe()); }
+function auditIsStaff(){ return /@fieldsourceohio\.com$/.test(auditMe()); }
+const AUDIT_AREAS = {
+  estimates:'Estimates', estimate_costs:'Cost sheets', estimate_quotes:'Quotes', estimate_files:'Estimate files', estimating_rates:'Estimating rates',
+  jobs:'Schedule', field_reports:'Daily reports', work_orders:'Work orders', time_off:'Time off', pto_balances:'PTO balances', mileage_logs:'Mileage',
+  invoice_files:'Vendor invoices', invoice_approvers:'Invoice approvers', invoice_estimate_links:'Invoice links', bill_pay_approvals:'Approve to pay', bill_requests:'Bill requests',
+  vendors:'Vendors', vendor_docs:'Vendor paperwork', vendor_doc_inbox:'Vendor paperwork inbox', consultant_agreements:'Consultant agreements', agreement_bills:'Agreement bills',
+  labor_rates:'Labor costs', labor_rate_history:'Labor rate history', fleet_loans:'Loans', fleet_cards:'Fuel cards', fleet_drivers:'Drivers',
+  direct_costs:'Job costs', materials:'Materials', material_prices:'Material prices', po_tracker:'POs', pipeline_projects:'Pipeline (old)',
+  pm_projects:'Design projects', pm_items:'Design tasks', pm_decisions:'Decisions', pm_questions:'Questions', pm_log:'Project log', pm_files:'Project files',
+  pm_drawings:'Drawings', pm_submittals:'Submittals', pm_reports:'Project reports', pm_templates:'Templates', pm_time:'Design time', pm_closures:'Office closed days',
+  coordination_items:'Coordination', design_deliverables:'Deliverables', project_people:'Project team', project_team:'Project team (old)', consulting_projects:'Consulting projects',
+  team_members:'Directory (old)', team_member_documents:'Directory files (old)', client_profiles:'Client logos & colors', client_logos:'Logo library',
+  client_portals:'Client pages', client_portal_items:'Client page items', client_portal_messages:'Client page messages',
+  crm_orgs:'Organizations', crm_contacts:'Contacts', crm_opps:'Pipeline deals', crm_interactions:'Pipeline notes', crm_dates:'Pipeline dates', crm_files:'Pipeline files',
+  app_lists:'Lists (services, clients…)', my_tasks:'My List', job_assignments:'Job assignments', tracker_jobs:'Tracker jobs (old)', tracker_visits:'Visits (old)', tracker_work_items:'Work items (old)',
+  invoice_approval_rules:'Approval rules'
+};
+const auditArea = t=>AUDIT_AREAS[t] || String(t||'').replace(/_/g,' ').replace(/^./,c=>c.toUpperCase());
+const AUDIT_HIDE = new Set(['id','created_at','updated_at','extracted_text','qb_synced_at','line_items','prior_invoices']);
+const auditFieldName = k=>String(k).replace(/_/g,' ').replace(/^./,c=>c.toUpperCase());
+const auditEsc = s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function auditVal(v){
+  if(v===null||v===undefined||v==='') return '—';
+  if(v===true) return 'Yes'; if(v===false) return 'No';
+  let s = typeof v==='object' ? JSON.stringify(v) : String(v);
+  if(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(s)) s = new Date(s).toLocaleString('en-US',{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'});
+  return s.length>160 ? s.slice(0,160)+'…' : s;
+}
+const auditWho = e=>e ? (typeof getDisplayName==='function' ? getDisplayName(e) : e.split('@')[0]) : 'Automatic (server)';
+const auditWhen = t=>new Date(t).toLocaleString('en-US',{weekday:'short',month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'});
+const AUDIT_OPS = { INSERT:['Added','#dcfce7','#166534'], UPDATE:['Changed','#dbeafe','#1e40af'], DELETE:['Deleted','#fee2e2','#991b1b'] };
+function auditChip(op){ const o = AUDIT_OPS[op]||[op,'#eee','#333']; return `<span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:99px;background:${o[1]};color:${o[2]};white-space:nowrap">${o[0]}</span>`; }
+function auditDetail(a){
+  const ch = a.changes||{};
+  if(a.operation==='UPDATE'){
+    const ks = Object.keys(ch).filter(k=>!AUDIT_HIDE.has(k));
+    if(!ks.length) return '<span style="color:var(--text-3)">Only behind-the-scenes fields changed.</span>';
+    return ks.map(k=>`<div><b>${auditEsc(auditFieldName(k))}:</b> <span style="color:#991b1b;text-decoration:line-through">${auditEsc(auditVal(ch[k]&&ch[k].old))}</span> → <span style="color:#166534">${auditEsc(auditVal(ch[k]&&ch[k].new))}</span></div>`).join('');
+  }
+  const ks = Object.keys(ch).filter(k=>!AUDIT_HIDE.has(k) && ch[k]!==null && ch[k]!=='' && !(Array.isArray(ch[k])&&!ch[k].length));
+  return ks.slice(0,14).map(k=>`<div><b>${auditEsc(auditFieldName(k))}:</b> ${auditEsc(auditVal(ch[k]))}</div>`).join('') + (ks.length>14?`<div style="color:var(--text-3)">…and ${ks.length-14} more</div>`:'');
+}
+function auditRowHtml(a, showArea){
+  const canBack = auditIsAdmin() && a.pk && Object.keys(a.pk).length && !(a.operation==='UPDATE' && !Object.keys(a.changes||{}).some(k=>!AUDIT_HIDE.has(k)));
+  const backLbl = a.operation==='UPDATE' ? '↩ Put back' : a.operation==='DELETE' ? '↩ Bring back' : '↩ Undo add';
+  return `<div class="audit-row" style="border-top:1px solid var(--border);padding:9px 4px">
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      ${auditChip(a.operation)}
+      <b style="font-size:13px">${auditEsc(auditWho(a.user_email))}</b>
+      ${showArea?`<span style="font-size:13px">${auditEsc(auditArea(a.table_name))}${a.label?` · <span style="color:var(--text-2)">${auditEsc(a.label)}</span>`:''}</span>`:''}
+      <span style="margin-left:auto;font-size:12px;color:var(--text-3);white-space:nowrap">${auditWhen(a.created_at)}</span>
+      ${canBack?`<button style="font-size:11px;padding:3px 9px;border:1px solid var(--border-2);border-radius:6px;background:var(--bg);color:var(--text);cursor:pointer;font-family:inherit" title="Reverse this one change" onclick="auditRevert(${a.id},this)">${backLbl}</button>`:''}
+    </div>
+    <div style="font-size:12px;margin-top:5px;line-height:1.55;word-break:break-word">${auditDetail(a)}</div></div>`;
+}
+const AUDIT_COLS = 'id,table_name,operation,record_id,user_email,changes,created_at,label,pk';
+
+// ── History button for one record (estimates, agreements, vendors, loans…) ──
+function auditBtn(table, id){
+  if(!auditIsStaff() || !id) return '';
+  return `<button type="button" title="Who changed this and when" style="font-size:12px;padding:4px 10px;border:1px solid var(--border-2);border-radius:6px;background:var(--bg);color:var(--text);cursor:pointer;font-family:inherit;white-space:nowrap" onclick="event.stopPropagation();auditHistory('${table}','${String(id).replace(/'/g,'')}')">🕘 History</button>`;
+}
+async function auditHistory(table, id, byLabel){
+  document.getElementById('audit-overlay')?.remove();
+  const o = document.createElement('div');
+  o.className = 'modal-overlay centered'; o.id = 'audit-overlay'; o.style.zIndex = '10060';
+  o.innerHTML = `<div class="modal-sheet" style="max-width:640px;max-height:90vh;overflow-y:auto"><div class="sheet-handle"></div><div id="audit-body" style="padding:20px;text-align:center;color:var(--text-3)">Loading history…</div></div>`;
+  o.onclick = e=>{ if(e.target===o) o.remove(); };
+  document.body.appendChild(o);
+  o.dataset.table = table; o.dataset.id = id; o.dataset.byLabel = byLabel ? '1' : '';
+  let rows = [];
+  try{
+    const f = byLabel ? `label=eq.${encodeURIComponent(id)}` : `record_id=eq.${encodeURIComponent(id)}`;
+    rows = await sbFetch('GET', `/rest/v1/audit_log?table_name=eq.${table}&${f}&select=${AUDIT_COLS}&order=id.desc&limit=300`) || [];
+  }catch(e){ document.getElementById('audit-body').innerHTML = `<div style="color:#991b1b">Couldn’t load the history: ${auditEsc(e.message).slice(0,200)}</div>`; return; }
+  const title = (rows.find(r=>r.label)||{}).label || (byLabel ? id : '');
+  document.getElementById('audit-body').outerHTML = `<div style="text-align:left">
+    <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start">
+      <div><div class="sheet-title" style="margin-bottom:2px">🕘 History</div><div style="font-size:13px;color:var(--text-2)">${auditEsc(auditArea(table))}${title?' · '+auditEsc(title):''}</div></div>
+      <button style="border:1px solid var(--border-2);background:var(--bg);border-radius:6px;padding:4px 10px;cursor:pointer;color:var(--text)" onclick="document.getElementById('audit-overlay').remove()">✕</button></div>
+    <div style="font-size:12px;color:var(--text-3);margin:6px 0 4px">Newest first. Changes before Dec 7, 2026 weren’t recorded for most of the tracker.</div>
+    ${rows.length ? rows.map(a=>auditRowHtml(a,false)).join('') : '<div style="padding:16px 0;color:var(--text-3);font-size:13px">No recorded changes yet.</div>'}</div>`;
+}
+
+// ── Put one change back (Jake and Ryan) ──
+async function auditRevert(id, btn){
+  const a = (CL.rows||[]).find(x=>x.id===id) || null;
+  const op = a ? a.operation : (btn && /Bring/.test(btn.textContent) ? 'DELETE' : /Undo add/.test(btn&&btn.textContent) ? 'INSERT' : 'UPDATE');
+  const msg = op==='UPDATE' ? 'Put these fields back to what they were before this change?\n\nIf someone changed the same fields again later, their later change is replaced too. This is recorded in the change log.'
+    : op==='DELETE' ? 'Bring this deleted record back?\n\nThis is recorded in the change log.'
+    : 'Undo this add? The record will be removed from the tracker.\n\nThis is recorded in the change log, and you can bring it back from there.';
+  if(!confirm(msg)) return;
+  if(btn){ btn.disabled = true; btn.textContent = 'Working…'; }
+  try{
+    const r = await sbFetch('POST', '/rest/v1/rpc/audit_revert', { p_id:id });
+    pmToast((typeof r==='string' ? r : 'Done') + '. Refresh the page you were on to see it.');
+    const ov = document.getElementById('audit-overlay');
+    if(ov) auditHistory(ov.dataset.table, ov.dataset.id, ov.dataset.byLabel==='1');
+    if(view==='changelog') clLoad(true);
+  }catch(e){
+    let m = e.message; try{ m = JSON.parse(m).message || m; }catch(x){}
+    alert('Couldn’t put it back: ' + m);
+    if(btn){ btn.disabled = false; btn.textContent = '↩ Try again'; }
+  }
+}
+
+// ── Business Ops → Change log (Jake and Ryan) ──
+const CL = { rows:[], more:false, loading:false, f:{ days:'7', area:'', who:'', op:'', q:'' } };
+async function clShow(btn){
+  if(!auditIsAdmin()) return;
+  view = 'changelog'; bizGroup = 'log';
+  document.querySelectorAll('.vtab').forEach(t=>t.classList.remove('active'));
+  if(typeof syncBizGroup==='function') syncBizGroup(true);
+  const el = document.getElementById('main-content'); if(el) el.innerHTML = '<div style="padding:40px;text-align:center;color:var(--text-3)">Loading the change log…</div>';
+  await clLoad(true);
+}
+function clSet(k, v){ CL.f[k] = v; clLoad(true); }
+async function clLoad(reset){
+  if(CL.loading) return; CL.loading = true;
+  const f = CL.f, q = [`select=${AUDIT_COLS}`, 'order=id.desc', 'limit=150'];
+  if(f.days) q.push('created_at=gte.' + new Date(Date.now() - Number(f.days)*864e5).toISOString());
+  if(f.area) q.push('table_name=eq.' + encodeURIComponent(f.area));
+  if(f.who==='__server') q.push('user_email=is.null'); else if(f.who) q.push('user_email=eq.' + encodeURIComponent(f.who));
+  if(f.op) q.push('operation=eq.' + f.op);
+  if(f.q.trim()) q.push('label=ilike.' + encodeURIComponent('*' + f.q.trim().replace(/[*,()]/g,' ') + '*'));
+  if(!reset && CL.rows.length) q.push('id=lt.' + CL.rows[CL.rows.length-1].id);
+  try{
+    const rows = await sbFetch('GET', '/rest/v1/audit_log?' + q.join('&')) || [];
+    CL.rows = reset ? rows : CL.rows.concat(rows); CL.more = rows.length===150; CL.err = '';
+  }catch(e){ CL.err = e.message; }
+  CL.loading = false;
+  if(view==='changelog') clRender();
+}
+function clRender(){
+  const el = document.getElementById('main-content'); if(!el) return;
+  const f = CL.f, sel = (k, opts)=>`<select style="font-size:13px;padding:6px 8px;border:1px solid var(--border-2);border-radius:6px;background:var(--bg);color:var(--text);font-family:inherit" onchange="clSet('${k}',this.value)">${opts.map(([v,l])=>`<option value="${auditEsc(v)}"${String(f[k])===String(v)?' selected':''}>${auditEsc(l)}</option>`).join('')}</select>`;
+  const areas = Object.entries(AUDIT_AREAS).sort((a,b)=>a[1].localeCompare(b[1]));
+  const people = Object.entries(typeof USER_DISPLAY_NAMES!=='undefined'?USER_DISPLAY_NAMES:{}).sort((a,b)=>a[1].localeCompare(b[1]));
+  el.innerHTML = `<div style="max-width:1100px;margin:0 auto;padding:14px 12px 80px">
+    <div style="font-size:18px;font-weight:700">🕘 Change log</div>
+    <div style="font-size:13px;color:var(--text-2);margin:2px 0 12px">Every add, change and delete anyone makes in the tracker, newest first. Kept for 2 years. Only Jake and Ryan see this page. “Put back” reverses one change, and that is logged too.</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+      ${sel('days', [['1','Last 24 hours'],['7','Last 7 days'],['30','Last 30 days'],['90','Last 90 days'],['','All time']])}
+      ${sel('area', [['','Every area'], ...areas])}
+      ${sel('who', [['','Everyone'], ...people, ['__server','Automatic (server)']])}
+      ${sel('op', [['','Adds, changes & deletes'],['INSERT','Adds only'],['UPDATE','Changes only'],['DELETE','Deletes only']])}
+      <input placeholder="Search names (job, vendor, project…)" value="${auditEsc(f.q)}" style="font-size:13px;padding:6px 9px;border:1px solid var(--border-2);border-radius:6px;background:var(--bg);color:var(--text);font-family:inherit;min-width:230px" onkeydown="if(event.key==='Enter') clSet('q', this.value)" onchange="clSet('q', this.value)">
+    </div>
+    ${CL.err ? `<div style="color:#991b1b;font-size:13px;margin-bottom:8px">Couldn’t load: ${auditEsc(CL.err).slice(0,200)}</div>` : ''}
+    <div style="background:var(--surface,#fff);border:1px solid var(--border);border-radius:10px;padding:2px 12px">
+      ${CL.rows.length ? CL.rows.map(a=>auditRowHtml(a,true)).join('') : `<div style="padding:18px 0;color:var(--text-3);font-size:13px">${CL.loading?'Loading…':'No changes match.'}</div>`}
+    </div>
+    ${CL.more ? `<div style="text-align:center;margin-top:12px"><button style="font-size:13px;padding:7px 16px;border:1px solid var(--border-2);border-radius:6px;background:var(--bg);color:var(--text);cursor:pointer;font-family:inherit" onclick="this.textContent='Loading…';clLoad(false)">Show older</button></div>` : ''}
+  </div>`;
+}
+// =================== END CHANGE LOG & HISTORY ===================
+
 // ===================== BUSINESS OPS: grouped tabs =====================
 const BIZ_GROUP_OF = { invoices:'ap', 'inv-approval':'ap', paybills:'ap', vendors:'ap', agreements:'ap', receipts:'ap', estimates:'ar', receivables:'ar',
   costs:'jc', costing:'jc', labor:'jc', materials:'jc', pipeline:'jc', po:'jc', clients:'jc' };
@@ -14438,6 +14605,7 @@ function render(){
   else if(view==='mileage') renderMileage();
   else if(view==='hours') renderHours();
   else if(view==='clients') renderClients();
+  else if(view==='changelog') clRender();
   else if(view==='labor') renderLabor();
   else if(view==='costing') renderCosting();
   else if(view==='pipeline') renderPipeline();
@@ -19478,6 +19646,8 @@ function showApp(){
   const bizopsPortalTab = document.getElementById('ptab-bizops');
   const consultingPortalTab = document.getElementById('ptab-consulting');
   if(bizopsPortalTab) bizopsPortalTab.style.display = PORTAL_EMAILS.includes(userEmail) ? '' : 'none';
+  const clGroup = document.getElementById('changelog-group');
+  if(clGroup) clGroup.style.display = auditIsAdmin() ? '' : 'none';
   if(consultingPortalTab) consultingPortalTab.style.display = (CONSULTING_EMAILS.includes(userEmail) || pmLimited()) ? '' : 'none';
   // Pipeline/PO only in bizops now — tabs are inside bizops-bar which is hidden by default
   if(plTab2) plTab2.style.display = 'none'; // hidden for now

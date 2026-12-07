@@ -44,6 +44,7 @@ exports.handler = async function (event) {
   const tok = ((event.headers.authorization || event.headers.Authorization || '').match(/^Bearer\s+(.+)$/) || [])[1];
   const u = tok ? await (await fetch(`${SUPABASE_URL}/auth/v1/user`, { headers: { apikey: SB_KEY, Authorization: `Bearer ${tok}` } })).json().catch(() => null) : null;
   if (!u || !u.email) return json(401, { error: 'Please sign in again.' });
+  if (!/@fieldsourceohio\.com$/i.test(u.email)) return json(403, { error: 'Only Field Source staff can use this.' });
   let b; try { b = JSON.parse(event.body || '{}'); } catch (e) { return json(400, { error: 'Bad request' }); }
   try {
     if (b.action === 'recommend') {

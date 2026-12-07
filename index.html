@@ -5021,6 +5021,294 @@ async function agDelete(id){
   try{ await sbFetch('DELETE', `/rest/v1/consultant_agreements?id=eq.${id}`); AG.list = AG.list.filter(x=>x.id!==id); document.getElementById('pm-overlay')?.remove(); agRefresh(); }catch(e){ alert(e.message); }
 }
 
+// ═════════════════════════════════════════════════════════════════════════════
+// COST & MARGIN SHEET (Dec 7): the backend behind a quote. Labor hours, equipment, mobilization/travel,
+// materials (with freight and lead time), subs and other costs → total cost vs the sell price → margin.
+// Lives on the estimate (estimate_costs). Opened from the quote builder (🧮 Cost & margin) and from an
+// estimate's detail. Rates come from Labor Costs (people) and estimating_rates (equipment, mileage, travel).
+// ═════════════════════════════════════════════════════════════════════════════
+const EC_EMAILS = ['jake@fieldsourceohio.com','ryan@fieldsourceohio.com','matt@fieldsourceohio.com','gibson@fieldsourceohio.com','haller@fieldsourceohio.com','luanne@fieldsourceohio.com'];
+const EC_RATE_EDITORS = ['jake@fieldsourceohio.com','ryan@fieldsourceohio.com','haller@fieldsourceohio.com'];
+const ecCan = ()=>EC_EMAILS.includes(((currentUser&&currentUser.email)||'').toLowerCase());
+const ecCanRates = ()=>EC_RATE_EDITORS.includes(((currentUser&&currentUser.email)||'').toLowerCase());
+const EC_CATS = [
+  ['labor','👷 Labor','Crew hours. Rates come from Business Ops → Labor Costs.'],
+  ['equipment','🚜 Equipment','Our machines and trucks on the job, by the day.'],
+  ['travel','🚚 Mobilization & travel','Truck miles (round trips), hotels, per diem, hauling equipment out.'],
+  ['material','📦 Materials','What we buy. Put in freight and lead time, even if freight is $0.'],
+  ['sub','🤝 Subcontractors','Anyone we pay to do part of the work.'],
+  ['other','➕ Other','Permits, dumpsters, rentals, disposal, bonds…'],
+];
+let EC = { rates:{ equipment:{}, truck:{}, travel:{}, setting:{} }, ratesLoaded:false, sheet:null, target:null, sell:[] };
+
+async function ecLoadRates(force){
+  if(EC.ratesLoaded && !force) return;
+  try{
+    const rows = await sbFetch('GET','/rest/v1/estimating_rates?select=*') || [];
+    EC.rates = { equipment:{}, truck:{}, travel:{}, setting:{} };
+    rows.forEach(r=>{ (EC.rates[r.kind] = EC.rates[r.kind] || {})[r.name] = r; });
+    if(typeof loadLaborRates==='function' && (!laborRates || !Object.keys(laborRates).length)) await loadLaborRates();
+    EC.ratesLoaded = true;
+  }catch(e){ console.warn('estimating rates', e); }
+}
+const ecSet = (name, dflt)=>{ const r = EC.rates.setting[name]; return r && r.rate!=null ? Number(r.rate) : dflt; };
+const ecRateOf = (kind, name)=>{ const r = (EC.rates[kind]||{})[name]; return r && r.rate!=null ? Number(r.rate) : null; };
+const ec$ = n=>{ const v = Number(n)||0; return (v<0?'−$':'$')+Math.abs(v).toLocaleString('en-US',{minimumFractionDigits:0,maximumFractionDigits:0}); };
+const ecEsc = s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ecN = v=>v===''||v==null||isNaN(Number(v)) ? 0 : Number(v);
+
+// Cost of one line
+function ecLineCost(l){
+  switch(l.cat){
+    case 'labor': return ecN(l.people||1)*ecN(l.days)*ecN(l.hrs)*ecN(l.rate);
+    case 'equipment': return ecN(l.qty||1)*ecN(l.days)*ecN(l.rate);
+    case 'material': return ecN(l.qty)*ecN(l.rate) + ecN(l.freight);
+    case 'sub': return ecN(l.amount);
+    default: return ecN(l.qty)*ecN(l.rate);
+  }
+}
+const ecHours = l=>l.cat==='labor' ? ecN(l.people||1)*ecN(l.days)*ecN(l.hrs) : 0;
+function ecTotals(lines, sell){
+  const by = {}; let cost = 0, hours = 0;
+  (lines||[]).forEach(l=>{ const c = ecLineCost(l); by[l.cat] = (by[l.cat]||0)+c; cost += c; hours += ecHours(l); });
+  const price = (sell||[]).reduce((s,x)=>s+(Number(x.amount)||0),0);
+  return { by, cost, hours, price, margin: price-cost, pct: price ? (price-cost)/price*100 : null };
+}
+function ecMarginColor(pct){
+  if(pct==null) return ['#6b7280','#f3f4f6'];
+  if(pct < ecSet('Minimum margin',25)) return ['#991b1b','#fee2e2'];
+  if(pct < ecSet('Target margin',40)) return ['#92400e','#fef3c7'];
+  return ['#166534','#dcfce7'];
+}
+// Things a reviewer would ask about (Ryan's list: hours, equipment, mobilization, subs, freight, lead time)
+function ecGaps(lines){
+  const g = [], L = lines||[];
+  if(!L.some(l=>l.cat==='labor' && ecHours(l)>0)) g.push('No labor hours. Who is on the job, for how many days?');
+  if(!L.some(l=>l.cat==='travel')) g.push('No mobilization or travel. How many trips, how far, any nights away?');
+  L.filter(l=>l.cat==='material').forEach(l=>{
+    if(l.freight===''||l.freight==null) g.push(`${l.name||'A material'}: freight not entered (put 0 if it ships free).`);
+    if(!String(l.lead||'').trim()) g.push(`${l.name||'A material'}: no lead time.`);
+    if(!ecN(l.rate)) g.push(`${l.name||'A material'}: no cost.`); });
+  L.filter(l=>l.cat!=='material' && l.cat!=='sub' && ecLineCost(l)===0).forEach(l=>g.push(`${l.name||'A '+l.cat+' line'}: no cost yet (missing rate or quantity).`));
+  L.filter(l=>l.cat==='sub' && !ecN(l.amount)).forEach(l=>g.push(`${l.name||'A sub'}: no amount.`));
+  return g;
+}
+
+// What we're selling: the quote's lines (quote builder), the saved quote, QuickBooks lines, or the estimate total
+async function ecSellLines(target){
+  if(target.quote && qq && qq.d) return (qq.d.items||[]).map((it,i)=>({ ix:i, label: it.title || ('Line '+(i+1)), amount: ecN(it.qty)*ecN(it.unit_price) }));
+  const e = (typeof estimates!=='undefined' ? estimates : []).find(x=>x.id===target.estimateId) || {};
+  try{ const r = await sbFetch('GET', `/rest/v1/estimate_quotes?estimate_id=eq.${target.estimateId}&select=quote`); const items = r && r[0] && r[0].quote && r[0].quote.d && r[0].quote.d.items;
+    if(items && items.length) return items.map((it,i)=>({ ix:i, label: it.title || ('Line '+(i+1)), amount: ecN(it.qty)*ecN(it.unit_price) })); }catch(e){}
+  if(e.lineItems && e.lineItems.length) return e.lineItems.map((l,i)=>({ ix:i, label: l.description || l.item || ('Line '+(i+1)), amount: ecN(l.value!=null?l.value:ecN(l.qty)*ecN(l.rate)) }));
+  return [{ ix:0, label: e.projectName || 'Whole estimate', amount: ecN(e.amount) }];
+}
+
+// ── Open the sheet ──
+async function ecOpen(target){
+  if(!ecCan()){ alert('Costs and margins are visible to the office team only.'); return; }
+  await ecLoadRates();
+  EC.target = target;
+  let sheet = null;
+  if(target.estimateId){
+    try{ const r = await sbFetch('GET', `/rest/v1/estimate_costs?estimate_id=eq.${target.estimateId}&select=*`); sheet = r && r[0]; }catch(e){}
+  }
+  if(!sheet && target.quote && qq && qq.d && qq.d.costs) sheet = qq.d.costs;
+  EC.sheet = JSON.parse(JSON.stringify(sheet || { lines:[], notes:'' }));
+  EC.sheet.lines = (EC.sheet.lines||[]).map(l=>({ id: l.id || Math.random().toString(36).slice(2,9), ...l }));
+  EC.sell = await ecSellLines(target);
+  ecRender();
+}
+function ecTitle(){
+  if(EC.target.quote) return (qq && qq.d && (qq.d.title || qq.d.client)) || 'This quote';
+  const e = (estimates||[]).find(x=>x.id===EC.target.estimateId) || {};
+  return `${e.projectName||''}${e.client?' · '+e.client:''}${e.qbNumber?' · #'+e.qbNumber:''}`;
+}
+function ecRender(){
+  const s = EC.sheet, t = ecTotals(s.lines, EC.sell), [fg,bg] = ecMarginColor(t.pct);
+  const forOpts = cur=>`<option value="">Whole job</option>${EC.sell.length>1?EC.sell.map(x=>`<option value="${x.ix}"${String(cur)===String(x.ix)?' selected':''}>${ecEsc(String(x.label).slice(0,40))}</option>`).join(''):''}`;
+  const inp = (l,k,w,ph,type)=>`<input class="pm-in" style="width:${w}px;padding:5px 6px;font-size:12px" ${type==='text'?'':'type="number" step="any" min="0"'} value="${ecEsc(l[k]??'')}" placeholder="${ecEsc(ph||'')}" oninput="ecSetField('${l.id}','${k}',this.value)">`;
+  const people = Object.keys(laborRates||{}).sort();
+  const equip = [...(typeof TRUCKS!=='undefined'?TRUCKS.map(n=>['truck',n]):[]), ...Object.values(typeof EQUIPMENT!=='undefined'?EQUIPMENT:{}).flat().map(n=>['equipment',n])];
+  const row = l=>{
+    let f = '';
+    if(l.cat==='labor') f = `<select class="pm-in" style="width:170px;padding:5px;font-size:12px" onchange="ecPickPerson('${l.id}',this.value)"><option value="">Who / role…</option>${people.map(p=>`<option${l.name===p?' selected':''}>${ecEsc(p)}</option>`).join('')}<option value="__other"${l.name&&!people.includes(l.name)?' selected':''}>${l.name&&!people.includes(l.name)?ecEsc(l.name):'Other…'}</option></select>
+        ${inp(l,'people',46,'ppl')}<span class="ec-x">×</span>${inp(l,'days',46,'days')}<span class="ec-x">days ×</span>${inp(l,'hrs',46,'hrs')}<span class="ec-x">hrs/day × $</span>${inp(l,'rate',60,'/hr')}`;
+    else if(l.cat==='equipment') f = `<select class="pm-in" style="width:220px;padding:5px;font-size:12px" onchange="ecPickEquip('${l.id}',this.value)"><option value="">Machine / truck…</option>${equip.map(([k,n])=>`<option value="${ecEsc(k+'|'+n)}"${l.name===n?' selected':''}>${ecEsc(n)}${ecRateOf(k,n)!=null?' · $'+ecRateOf(k,n)+'/day':''}</option>`).join('')}</select>
+        ${inp(l,'qty',40,'#')}<span class="ec-x">×</span>${inp(l,'days',46,'days')}<span class="ec-x">days × $</span>${inp(l,'rate',60,'/day')}${l.name && ecRateOf(l.kind||'equipment',l.name)==null?'<span class="ec-warn" title="No day rate set for this machine yet">no rate on file</span>':''}`;
+    else if(l.cat==='travel') f = `<select class="pm-in" style="width:150px;padding:5px;font-size:12px" onchange="ecPickTravel('${l.id}',this.value)">${['Truck mileage','Hotel','Per diem','Equipment haul','Other'].map(n=>`<option${l.name===n?' selected':''}>${n}</option>`).join('')}</select>
+        ${inp(l,'qty',70,l.name==='Truck mileage'?'miles':l.name==='Hotel'?'room-nights':l.name==='Per diem'?'person-days':'qty')}<span class="ec-x">× $</span>${inp(l,'rate',60,l.name==='Truck mileage'?'/mile':'each')}${inp(l,'note',150,l.name==='Truck mileage'?'e.g. 3 trucks × 4 trips × 140 mi':'note','text')}`;
+    else if(l.cat==='material') f = `${inp(l,'name',170,'Item (e.g. Jaypro MPCTF-70S)','text')}${inp(l,'supplier',110,'Supplier','text')}${inp(l,'qty',50,'qty')}${inp(l,'unit',44,'unit','text')}<span class="ec-x">× $</span>${inp(l,'rate',70,'cost/unit')}<span class="ec-x">+ freight $</span>${inp(l,'freight',72,'freight')}${inp(l,'lead',80,'lead time','text')}${inp(l,'ref',80,'their quote #','text')}`;
+    else if(l.cat==='sub') f = `${inp(l,'name',170,'Who','text')}${inp(l,'scope',200,'What they do','text')}<span class="ec-x">$</span>${inp(l,'amount',80,'amount')}${inp(l,'ref',90,'their quote #','text')}`;
+    else f = `${inp(l,'name',200,'What','text')}${inp(l,'qty',50,'qty')}<span class="ec-x">× $</span>${inp(l,'rate',70,'each')}${inp(l,'note',150,'note','text')}`;
+    return `<div class="ec-row" style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;padding:5px 0;border-top:1px solid var(--border)">${f}
+      ${EC.sell.length>1?`<select class="pm-in" title="Which quote line this cost belongs to (for per-line and option margins)" style="width:120px;padding:5px;font-size:11px" onchange="ecSetField('${l.id}','for',this.value)">${forOpts(l.for)}</select>`:''}
+      <span style="margin-left:auto;font-weight:600;font-size:13px;min-width:70px;text-align:right" id="ec-c-${l.id}">${ec$(ecLineCost(l))}</span>
+      <a style="cursor:pointer;color:var(--text-3);padding:0 4px" title="Remove" onclick="ecRemove('${l.id}')">✕</a></div>`;
+  };
+  const gaps = ecGaps(s.lines);
+  pmModal(`<style>.ec-x{font-size:11px;color:var(--text-3)}.ec-warn{font-size:10px;color:#b45309;margin-left:4px}</style>
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">
+      <div><div class="sheet-title" style="margin-bottom:2px">🧮 Cost & margin</div><div style="font-size:12px;color:var(--text-3)">${ecEsc(ecTitle())}</div></div>
+      <div style="display:flex;gap:6px">${ecCanRates()?`<button class="pm-btn" onclick="ecRates()">⚙ Rates</button>`:''}<button class="pm-btn" onclick="document.getElementById('pm-overlay').remove()">✕</button></div></div>
+    <div id="ec-summary">${ecSummaryHtml(t,fg,bg)}</div>
+    ${EC_CATS.map(([k,l,help])=>{ const rows = s.lines.filter(x=>x.cat===k);
+      return `<div style="margin-top:12px"><div style="display:flex;justify-content:space-between;align-items:center"><div><b style="font-size:13px">${l}</b> <span style="font-size:11px;color:var(--text-3)">${help}</span></div>
+        <div style="display:flex;gap:8px;align-items:center"><span style="font-size:12px;color:var(--text-2)" id="ec-cat-${k}">${t.by[k]?ec$(t.by[k]):''}</span><button class="pm-btn" style="font-size:11px;padding:3px 9px" onclick="ecAdd('${k}')">+ Add</button></div></div>
+        ${rows.map(row).join('')}</div>`; }).join('')}
+    <div style="margin-top:12px"><div class="pm-lbl">Notes: assumptions, exclusions, what the price depends on</div><textarea class="pm-in" rows="2" oninput="EC.sheet.notes=this.value">${ecEsc(s.notes||'')}</textarea></div>
+    <div id="ec-gaps">${ecGapsHtml(gaps)}</div>
+    <div id="ec-lines">${ecPerLineHtml()}</div>
+    <div id="ec-err" style="color:#b91c1c;font-size:12px;margin-top:8px"></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:14px;flex-wrap:wrap">
+      <span style="font-size:11px;color:var(--text-3)">${s.updated_by?'Last saved by '+ecEsc(String(s.updated_by).split('@')[0])+(s.updated_at?' '+new Date(s.updated_at).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):''):EC.target.quote&&!qq.estRowId?'Saved with the quote; stored on the estimate when you create it in QuickBooks.':''}</span>
+      <div style="display:flex;gap:8px"><button class="pm-btn" onclick="document.getElementById('pm-overlay').remove()">Close without saving</button><button class="pm-btn primary" id="ec-save" onclick="ecSave()">Save</button></div></div>`, 1080);
+  if(typeof pmStyles==='function') pmStyles();
+}
+function ecSummaryHtml(t, fg, bg){
+  const target = ecSet('Target margin',40);
+  return `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-top:10px">
+    <div style="background:var(--bg);border-radius:8px;padding:8px 10px"><div class="pm-lbl">Sell price</div><div style="font-size:18px;font-weight:700">${ec$(t.price)}</div></div>
+    <div style="background:var(--bg);border-radius:8px;padding:8px 10px"><div class="pm-lbl">Our cost</div><div style="font-size:18px;font-weight:700">${ec$(t.cost)}</div><div style="font-size:11px;color:var(--text-3)">${t.hours?Math.round(t.hours)+' labor hours':''}</div></div>
+    <div style="background:${bg};border-radius:8px;padding:8px 10px"><div class="pm-lbl">Margin</div><div style="font-size:18px;font-weight:700;color:${fg}">${ec$(t.margin)}${t.pct!=null?` · ${t.pct.toFixed(1)}%`:''}</div><div style="font-size:11px;color:${fg}">${t.pct==null?'No sell price yet':t.pct<ecSet('Minimum margin',25)?'Below the '+ecSet('Minimum margin',25)+'% floor':t.pct<target?'Under the '+target+'% target':'At or above the '+target+'% target'}</div></div>
+    ${EC.sell.some(ecIsOption) && EC.sell.some(x=>!ecIsOption(x)) ? (()=>{ const { pool, costOf } = ecBaseSplit(), bp = pool.reduce((s,x)=>s+x.amount,0), bc = pool.reduce((s,x)=>s+costOf(x),0), bpct = bp ? (bp-bc)/bp*100 : null, [bf,bb] = ecMarginColor(bpct);
+      return `<div style="background:${bb};border-radius:8px;padding:8px 10px" title="If the client says no to every option"><div class="pm-lbl">Base job only (no options)</div><div style="font-size:18px;font-weight:700;color:${bf}">${ec$(bp-bc)}${bpct!=null?` · ${bpct.toFixed(1)}%`:''}</div><div style="font-size:11px;color:${bf}">${ec$(bp)} price · ${ec$(bc)} cost</div></div>`; })() : ''}
+    ${t.pct!=null && t.cost>0 ? `<div style="background:var(--bg);border-radius:8px;padding:8px 10px"><div class="pm-lbl">Price for ${target}%</div><div style="font-size:18px;font-weight:700">${ec$(t.cost/(1-target/100))}</div><div style="font-size:11px;color:var(--text-3)">at today’s costs</div></div>`:''}
+  </div>`;
+}
+function ecGapsHtml(g){ return g.length ? `<div style="margin-top:12px;padding:8px 10px;border:1px solid #fde68a;background:#fffbeb;border-radius:8px;font-size:12px"><b>Still missing</b>${g.slice(0,12).map(x=>`<div>• ${ecEsc(x)}</div>`).join('')}${g.length>12?`<div>…and ${g.length-12} more</div>`:''}</div>` : `<div style="margin-top:12px;font-size:12px;color:#166534">✓ Labor, travel and materials (with freight and lead time) are all filled in.</div>`; }
+// Margin by quote line (base vs options): costs tied to a line count against it. "Whole job" costs belong to the base job,
+// so they're split across the lines that aren't options (a line whose name starts with "Option"), by share of price.
+const ecIsOption = x=>/^\s*(add\s*alt(ernate)?|alternate|option)\b/i.test(String(x.label||''));
+function ecBaseSplit(){
+  const base = EC.sell.filter(x=>!ecIsOption(x)), pool = base.length ? base : EC.sell, poolTotal = pool.reduce((s,x)=>s+x.amount,0);
+  const shared = EC.sheet.lines.filter(l=>l.for===''||l.for==null).reduce((s,l)=>s+ecLineCost(l),0);
+  return { pool, poolTotal, shared, costOf: x=>EC.sheet.lines.filter(l=>String(l.for)===String(x.ix)).reduce((s,l)=>s+ecLineCost(l),0) + (pool.includes(x) && poolTotal ? shared*x.amount/poolTotal : (pool.includes(x) ? shared/pool.length : 0)) };
+}
+function ecPerLineHtml(){
+  if(EC.sell.length<2 || !EC.sheet.lines.some(l=>l.for!==''&&l.for!=null)) return '';
+  const { pool, shared, costOf } = ecBaseSplit();
+  return `<div style="margin-top:12px"><b style="font-size:13px">Margin by quote line</b> <span style="font-size:11px;color:var(--text-3)">whole-job costs (${ec$(shared)}) are carried by the base job${pool.length<EC.sell.length?', not the options':''}</span>
+    <table style="width:100%;font-size:12px;border-collapse:collapse;margin-top:4px"><tr style="color:var(--text-3);text-align:left"><th style="padding:4px">Line</th><th style="padding:4px;text-align:right">Price</th><th style="padding:4px;text-align:right">Cost</th><th style="padding:4px;text-align:right">Margin</th></tr>
+    ${EC.sell.map(x=>{ const c = costOf(x), p = x.amount ? (x.amount-c)/x.amount*100 : null, [fg] = ecMarginColor(p);
+      return `<tr style="border-top:1px solid var(--border)"><td style="padding:4px">${ecEsc(x.label)}</td><td style="padding:4px;text-align:right">${ec$(x.amount)}</td><td style="padding:4px;text-align:right">${ec$(c)}</td><td style="padding:4px;text-align:right;color:${fg};font-weight:600">${p==null?'—':p.toFixed(1)+'%'}</td></tr>`; }).join('')}</table></div>`;
+}
+// live totals without re-rendering (keeps the cursor in the box you're typing in)
+function ecRefreshTotals(){
+  const t = ecTotals(EC.sheet.lines, EC.sell), [fg,bg] = ecMarginColor(t.pct);
+  document.getElementById('ec-summary').innerHTML = ecSummaryHtml(t,fg,bg);
+  EC_CATS.forEach(([k])=>{ const el = document.getElementById('ec-cat-'+k); if(el) el.textContent = t.by[k]?ec$(t.by[k]):''; });
+  EC.sheet.lines.forEach(l=>{ const el = document.getElementById('ec-c-'+l.id); if(el) el.textContent = ec$(ecLineCost(l)); });
+  document.getElementById('ec-gaps').innerHTML = ecGapsHtml(ecGaps(EC.sheet.lines));
+  document.getElementById('ec-lines').innerHTML = ecPerLineHtml();
+}
+function ecSetField(id, k, v){ const l = EC.sheet.lines.find(x=>x.id===id); if(!l) return; l[k] = v; ecRefreshTotals(); }
+function ecAdd(cat){
+  const l = { id: Math.random().toString(36).slice(2,9), cat };
+  if(cat==='labor'){ l.people = 1; l.hrs = 10; }
+  if(cat==='equipment'){ l.qty = 1; }
+  if(cat==='travel'){ l.name = EC.sheet.lines.some(x=>x.cat==='travel'&&x.name==='Truck mileage') ? 'Hotel' : 'Truck mileage'; l.rate = ecRateOf('travel', l.name) ?? ''; }
+  EC.sheet.lines.push(l); ecRender();
+}
+function ecRemove(id){ EC.sheet.lines = EC.sheet.lines.filter(x=>x.id!==id); ecRender(); }
+function ecPickPerson(id, v){
+  const l = EC.sheet.lines.find(x=>x.id===id); if(!l) return;
+  if(v==='__other'){ const n = prompt('Role or name (e.g. "Crew member", "Temp laborer"):', l.name&&!laborRates[l.name]?l.name:''); if(!n){ ecRender(); return; } l.name = n; }
+  else { l.name = v; if(laborRates[v]) l.rate = laborRates[v]; }
+  ecRender();
+}
+function ecPickEquip(id, v){
+  const l = EC.sheet.lines.find(x=>x.id===id); if(!l) return;
+  const [kind, ...rest] = String(v).split('|'); const name = rest.join('|');
+  l.name = name; l.kind = kind; const r = ecRateOf(kind, name); if(r!=null) l.rate = r;
+  ecRender();
+}
+function ecPickTravel(id, v){ const l = EC.sheet.lines.find(x=>x.id===id); if(!l) return; l.name = v; const r = ecRateOf('travel', v); if(r!=null) l.rate = r; ecRender(); }
+
+async function ecSave(){
+  const btn = document.getElementById('ec-save'), err = document.getElementById('ec-err');
+  const s = EC.sheet, clean = { lines: s.lines.map(l=>{ const o = {...l}; Object.keys(o).forEach(k=>{ if(o[k]==='' && !['freight'].includes(k)) delete o[k]; }); return o; }), notes: s.notes||null };
+  btn.disabled = true;
+  try{
+    const estimateId = EC.target.estimateId || (EC.target.quote && qq && qq.estRowId);
+    if(EC.target.quote && qq && qq.d){ qq.d.costs = { ...clean }; qqSaveLocal && qqSaveLocal(); }
+    if(estimateId){
+      if(typeof ensureFreshToken==='function') await ensureFreshToken();
+      const r = await fetch(`${SUPABASE_URL}/rest/v1/estimate_costs?on_conflict=estimate_id`, { method:'POST', headers:{ apikey:SUPABASE_KEY, Authorization:'Bearer '+sbToken(), 'Content-Type':'application/json', Prefer:'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify({ estimate_id: estimateId, lines: clean.lines, notes: clean.notes, updated_by: (currentUser&&currentUser.email)||'', updated_at: new Date().toISOString() }) });
+      if(!r.ok) throw new Error((await r.text()).slice(0,150));
+      ecCache[estimateId] = { lines: clean.lines };
+    }
+    document.getElementById('pm-overlay').remove();
+    pmToast('Cost sheet saved');
+    if(EC.target.quote && typeof renderQuoteBuilder==='function') renderQuoteBuilder();
+    if(EC.target.estimateId && document.getElementById('est-detail-overlay') && typeof openEstimateDetail==='function') openEstimateDetail(EC.target.estimateId);
+    if(typeof view!=='undefined' && view==='estimates' && typeof renderEstimates==='function') renderEstimates();
+  }catch(e){ err.textContent = 'Could not save: '+e.message; btn.disabled = false; }
+}
+// after the quote builder creates the estimate in QuickBooks, store the sheet on it
+async function ecSaveFromQuote(){
+  if(!(qq && qq.d && qq.d.costs && qq.estRowId)) return;
+  try{
+    if(typeof ensureFreshToken==='function') await ensureFreshToken();
+    await fetch(`${SUPABASE_URL}/rest/v1/estimate_costs?on_conflict=estimate_id`, { method:'POST', headers:{ apikey:SUPABASE_KEY, Authorization:'Bearer '+sbToken(), 'Content-Type':'application/json', Prefer:'resolution=merge-duplicates,return=minimal' },
+      body: JSON.stringify({ estimate_id: qq.estRowId, lines: qq.d.costs.lines||[], notes: qq.d.costs.notes||null, updated_by: (currentUser&&currentUser.email)||'', updated_at: new Date().toISOString() }) });
+    ecCache[qq.estRowId] = { lines: qq.d.costs.lines||[] };
+  }catch(e){ console.warn('cost sheet', e); }
+}
+
+// ── Margin shown on the Estimates list and the quote builder ──
+var ecCache = {};
+async function ecLoadAll(){
+  if(!ecCan()) return;
+  try{ const r = await sbFetch('GET','/rest/v1/estimate_costs?select=estimate_id,lines'); ecCache = {}; (r||[]).forEach(x=>{ ecCache[x.estimate_id] = x; }); await ecLoadRates(); }catch(e){}
+}
+function ecBadge(e){
+  if(!ecCan()) return '';
+  const c = ecCache[e.id];
+  if(!c || !(c.lines||[]).length) return `<span title="No cost sheet yet: we can't see the margin" style="font-size:10px;color:#b45309">no costs</span>`;
+  const cost = c.lines.reduce((s,l)=>s+ecLineCost(l),0), price = Number(e.amount)||0, pct = price ? (price-cost)/price*100 : null, [fg,bg] = ecMarginColor(pct);
+  return `<span title="Estimated margin: ${ec$(price-cost)} on ${ec$(price)} (cost ${ec$(cost)})" style="font-size:10px;font-weight:700;padding:1px 6px;border-radius:99px;background:${bg};color:${fg}">${pct==null?'—':Math.round(pct)+'% margin'}</span>`;
+}
+function ecQuoteChip(){
+  if(!ecCan() || !qq || !qq.d) return '';
+  const lines = (qq.d.costs && qq.d.costs.lines) || [], sell = (qq.d.items||[]).map(it=>({ amount: ecN(it.qty)*ecN(it.unit_price) }));
+  if(!lines.length) return `<button onclick="ecOpen({quote:true${qq.estRowId?`,estimateId:'${qq.estRowId}'`:''}})" class="site-chip" style="padding:6px 12px;color:#b45309" title="Hours, equipment, mobilization, materials, subs → what this job costs us and the margin">🧮 Cost & margin: not filled in</button>`;
+  const t = ecTotals(lines, sell), [fg,bg] = ecMarginColor(t.pct);
+  return `<button onclick="ecOpen({quote:true${qq.estRowId?`,estimateId:'${qq.estRowId}'`:''}})" class="site-chip" style="padding:6px 12px;background:${bg};color:${fg};font-weight:700" title="Our cost ${ec$(t.cost)}">🧮 ${t.pct==null?'Cost '+ec$(t.cost):Math.round(t.pct)+'% margin · cost '+ec$(t.cost)}</button>`;
+}
+
+// ── Rates (equipment day rates, mileage, travel, targets) ──
+function ecRates(){
+  if(!ecCanRates()) return;
+  const rowsOf = (kind, names, unit)=>names.map(n=>{ const r = (EC.rates[kind]||{})[n]; return `<tr style="border-top:1px solid var(--border)"><td style="padding:4px 6px;font-size:12px">${ecEsc(n)}</td>
+    <td style="padding:4px 6px"><input class="pm-in" type="number" step="any" style="width:90px;padding:4px;font-size:12px" value="${r&&r.rate!=null?r.rate:''}" data-kind="${kind}" data-name="${ecEsc(n)}" data-unit="${kind==='travel'?({'Truck mileage':'mile','Hotel':'night','Per diem':'day'}[n]||'trip'):unit}" placeholder="$/${kind==='travel'?({'Truck mileage':'mile','Hotel':'night','Per diem':'day'}[n]||'trip'):unit}"></td><td style="padding:4px 6px;font-size:11px;color:var(--text-3)">${ecEsc(r&&r.notes||'')}</td></tr>`; }).join('');
+  const block = (title, kind, names, unit)=>`<b style="font-size:13px;display:block;margin:12px 0 4px">${title}</b><table style="width:100%;border-collapse:collapse">${rowsOf(kind,names,unit)}</table>`;
+  pmModal(`<div class="sheet-title" style="margin-bottom:2px">⚙ Estimating rates</div>
+    <div style="font-size:12px;color:var(--text-3)">Our cost, not what we charge. Equipment rates should cover the payment, insurance, fuel and wear, so owned machines aren’t $0. People’s rates are in Business Ops → Labor Costs.</div>
+    <div style="max-height:62vh;overflow:auto">
+    ${block('Targets','setting',['Target margin','Minimum margin'],'pct')}
+    ${block('Travel (mileage per mile; hotel per room-night; per diem per person-day; haul per trip)','travel',['Truck mileage','Hotel','Per diem','Equipment haul'],'each')}
+    ${block('Trucks (per day on the job)','truck',(typeof TRUCKS!=='undefined'?TRUCKS:[]),'day')}
+    ${Object.entries(typeof EQUIPMENT!=='undefined'?EQUIPMENT:{}).map(([cat,names])=>block(cat+' (per day)','equipment',names,'day')).join('')}
+    </div>
+    <div id="ecr-err" style="color:#b91c1c;font-size:12px;margin-top:8px"></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px"><button class="pm-btn" onclick="ecRender()">Back</button><button class="pm-btn primary" id="ecr-save" onclick="ecSaveRates()">Save rates</button></div>`, 720);
+}
+async function ecSaveRates(){
+  const btn = document.getElementById('ecr-save'), err = document.getElementById('ecr-err'); btn.disabled = true;
+  const rows = [...document.querySelectorAll('#pm-overlay input[data-kind]')].filter(i=>{ const r = (EC.rates[i.dataset.kind]||{})[i.dataset.name]; const cur = r&&r.rate!=null?String(r.rate):''; return i.value.trim()!==cur; })
+    .map(i=>({ kind:i.dataset.kind, name:i.dataset.name, unit:i.dataset.unit, rate: i.value.trim()===''?null:Number(i.value), updated_by:(currentUser&&currentUser.email)||'', updated_at:new Date().toISOString() }));
+  try{
+    if(rows.length){
+      if(typeof ensureFreshToken==='function') await ensureFreshToken();
+      const r = await fetch(`${SUPABASE_URL}/rest/v1/estimating_rates?on_conflict=kind,name`, { method:'POST', headers:{ apikey:SUPABASE_KEY, Authorization:'Bearer '+sbToken(), 'Content-Type':'application/json', Prefer:'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify(rows) });
+      if(!r.ok) throw new Error((await r.text()).slice(0,150));
+    }
+    await ecLoadRates(true); pmToast(rows.length?`${rows.length} rate${rows.length===1?'':'s'} saved`:'Nothing changed'); ecRender();
+  }catch(e){ err.textContent = 'Could not save: '+e.message; btn.disabled = false; }
+}
+
 // ── saving ──
 const PM_ITEM_FIELDS = ['project_id','parent_id','type','title','description','owner','priority','status','start_date','due_date','duration_days','length_unit','est_hours','dep_type','dep_lag','dep_wait','started_at','party','party_name','meeting_notes','attendees','fee','billed','invoice_no','billed_on','budget','depends_on','auto_schedule','done_at','sort','assigned_to','private','urgent','assigned_by'];
 function pmClean(it){ const o={}; PM_ITEM_FIELDS.forEach(k=>{ if(k in it) o[k] = (it[k]==='' && !['title','description','owner'].includes(k)) ? null : it[k]; }); return o; }
@@ -9472,6 +9760,7 @@ var estQuoteIds = new Set();   // estimates built in the quote builder (their cl
 async function loadEstimates(){
   try {
     sbFetch('GET', '/rest/v1/estimate_quotes?select=estimate_id').then(r=>{ estQuoteIds = new Set((r||[]).map(x=>x.estimate_id)); }).catch(()=>{});
+    ecLoadAll().then(()=>{ if(typeof view!=='undefined' && view==='estimates' && typeof renderEstimates==='function') renderEstimates(); });
     const data = await sbFetch('GET', '/rest/v1/estimates?select=*&order=est_due_date.asc,project_name.asc');
     estimates = (data||[]).map(r=>({
       id: r.id,
@@ -9686,6 +9975,7 @@ function renderEstimates(){
         <div style="font-size:12px;color:var(--text-2)">${e.type}</div>
         <div style="font-size:12px;color:var(--text)">
           <div style="font-weight:600">${e.amount!=null?fmtEstMoney(e.amount):'<span style="color:var(--text-3);font-weight:400">—</span>'}</div>
+          ${ecBadge(e)}
         </div>
         <div style="font-size:12px;color:var(--text)">${(()=>{ const b = estRowBilling(e); if(!b) return '<span style="color:var(--text-3)">—</span>';
           const pct = b.contract ? Math.min(100, Math.max(0, b.billed/b.contract*100)) : 0, over = b.billed > b.contract + 0.5 && b.contract;
@@ -9817,6 +10107,11 @@ function openEstimateDetail(id){
       ${e.invoicedToDate!=null?card('Invoiced to date', fmtEstMoney2(e.invoicedToDate), over?'More than the estimate total':'', over):''}
       ${e.unbilledBalance!=null?card('Unbilled', fmtEstMoney2(e.unbilledBalance), '', e.unbilledBalance<0):''}
       ${lines.length?card('Earned to date', fmtEstMoney2(earned), pctAll!=null?`${pctAll}% complete`:''):''}
+      ${ecCan()?(()=>{ const c = ecCache[e.id], has = c && (c.lines||[]).length, cost = has ? c.lines.reduce((s,l)=>s+ecLineCost(l),0) : 0, price = Number(e.amount)||0, pct = has&&price ? (price-cost)/price*100 : null, [fg,bg] = ecMarginColor(pct);
+        return `<div onclick="ecOpen({estimateId:'${e.id}'})" style="cursor:pointer;flex:1;min-width:150px;background:${has?bg:'#fffbeb'};border:1px solid ${has?'var(--border)':'#fde68a'};border-radius:var(--radius-sm);padding:10px 12px" title="Hours, equipment, mobilization, materials, subs">
+          <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:var(--text-3)">🧮 Cost & margin</div>
+          ${has?`<div style="font-size:16px;font-weight:700;color:${fg};margin-top:2px">${pct==null?'—':pct.toFixed(1)+'%'} · ${ec$(price-cost)}</div><div style="font-size:11px;color:var(--text-3)">our cost ${ec$(cost)} · open the sheet</div>`
+            :`<div style="font-size:13px;font-weight:700;color:#92400e;margin-top:2px">Not filled in</div><div style="font-size:11px;color:var(--text-3)">add hours, equipment, materials…</div>`}</div>`; })():''}
     </div>
 
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:12px;margin-top:14px">
@@ -12797,6 +13092,7 @@ function renderQuoteBuilder(){
       ${qq.candidates.length?qq.candidates.map(c=>`<button onclick="qqCreateEstimate('${escEst(c.id)}')" class="site-chip" style="padding:5px 10px">${escEst(c.name)}</button>`).join(''):'None close. Add the customer in QuickBooks first, or fix the client name.'}</div></div>`:''}
 
     <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:18px;border-top:1px solid var(--border);padding-top:14px">
+      <span style="margin-right:auto">${ecQuoteChip()}</span>
       <button onclick="qqPdf(false)" class="site-chip" style="padding:8px 14px">📄 Preview PDF</button>
       ${qq.editing
         ? `<button onclick="if(JSON.stringify(qq.d)===qq.original||confirm('Discard your changes?')){qq.d=JSON.parse(qq.original);qq.editing=false;renderQuoteBuilder()}" class="site-chip" style="padding:8px 14px">Cancel changes</button>
@@ -12890,6 +13186,7 @@ async function qqCreateEstimate(customerId){
         });
         qq.estRowId = made && made[0] && made[0].id;
         if(qq.estRowId) await qqSaveQuoteCopy();
+        if(qq.estRowId) await ecSaveFromQuote();
         // imported quote: keep the original file on the estimate as the "Quote" document
         if(qq.importInfo && qqImportFile && qq.estRowId){
           try{

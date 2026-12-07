@@ -15,7 +15,7 @@ async function requireUser(event) {
   const r = await fetch(`${SUPABASE_URL}/auth/v1/user`, { headers: { apikey: SB_KEY, Authorization: `Bearer ${token}` } });
   if (!r.ok) return null;
   const u = await r.json().catch(() => null);
-  return u && u.id ? u : null;
+  return u && u.id && /@fieldsourceohio\.com$/i.test(u.email || '') ? u : null;   // Field Source staff only
 }
 async function getSetting(key) {
   const r = await fetch(`${SUPABASE_URL}/rest/v1/app_settings?key=eq.${key}&select=value`, { headers: sbH });

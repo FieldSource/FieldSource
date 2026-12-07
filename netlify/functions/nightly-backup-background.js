@@ -142,6 +142,8 @@ async function runBackup(day) {
       if (age > KEEP_DAYS && (!monthly || age > KEEP_MONTHLY_DAYS)) { await dbx(token, 'files/delete_v2', { path: e.path_lower }); summary.push(`Removed old backup ${e.name}`); }
     }
   } catch (e) { summary.push(`Cleanup of old backups failed - ${e.message}`); }
+  // Change log: keep 2 years (the backups above still hold older copies for a while)
+  try { const n = await rpc('audit_prune'); if (n) summary.push(`Removed ${n} change-log entries older than 2 years`); } catch (e) { summary.push(`Change-log cleanup failed - ${e.message}`); }
 
   summary.push('', `Finished ${new Date().toISOString()} (${Math.round((Date.now() - started) / 1000)}s)`, problems.length ? `PROBLEMS: ${problems.length}` : 'No problems.');
   await upload(token, `${folder}/_backup-summary.txt`, Buffer.from(summary.join('\n'), 'utf8'));

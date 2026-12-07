@@ -708,10 +708,16 @@ function crmOrgHtml(){
       <div style="font-size:12px;color:var(--text-2)">${crmMoney(x.value)}${crmIsOpen(x)?` · ${x.probability??crmStageProb(x.status)}%`:''}${x.est_start?` · ${crmFmt(x.est_start,true)}${x.est_end?' – '+crmFmt(x.est_end,true):''}`:''}${x.next_followup&&crmIsOpen(x)?` · 🔔 ${crmFmt(x.next_followup)}`:''}</div></div>`).join('') || '<div style="font-size:13px;color:var(--text-3)">No opportunities yet.</div>'))}
     ${crmCard(crmH(`Important dates`, crmBtn('+ Date',`crmEditDate('${o.id}')`)) + (dates.map(d=>`<div onclick="crmEditDate('${o.id}',null,'${d.id}')" style="cursor:pointer;padding:6px 0;border-bottom:1px solid var(--border);font-size:13px;${d.on_date<t?'opacity:.55':''}">📅 <b>${crmFmt(d.on_date,true)}</b> · ${crmEsc(d.title)} <span style="color:var(--text-3)">${crmEsc(d.kind)}${d.opp_id&&crmOpp(d.opp_id)?' · '+crmEsc(crmOpp(d.opp_id).title):''}</span></div>`).join('') || '<div style="font-size:13px;color:var(--text-3)">Board meetings, budget deadlines, bid dates…</div>'))}
     ${crmCard(crmH(`Files`, crmBtn('📎 Upload',`crmUpload('${o.id}')`)) + crmFilesHtml(files))}
-    ${crmCard(`<div id="crm-qb">${o.qb_customer_name?'<div style="font-size:13px;color:var(--text-3)">Loading QuickBooks history…</div>':'<div style="font-size:13px;color:var(--text-3)">Not linked to a QuickBooks customer. Edit the organization to link one.</div>'}</div>`)}
+    ${crmCard(`<div id="crm-qb">${o.qb_customer_name?'<div style="font-size:13px;color:var(--text-3)">Loading QuickBooks history…</div>':`<div style="font-size:13px;color:var(--text-3);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><span>Not in QuickBooks yet. Add them when you’re ready to quote or invoice, or Edit to link an existing customer.</span>${crmBtn('＋ Add to QuickBooks',`crmOrgToQb('${o.id}')`,true)}</div>`}</div>`)}
    </div>
    <div>${crmCard(crmH(`Interactions (${ints.length})`, crmBtn('📝 Log',`crmLog('${o.id}')`,true)) + crmIntsHtml(ints))}</div>
   </div>`;
+}
+function crmOrgToQb(orgId){
+  const o = crmOrg(orgId); if(!o) return;
+  const c = crm.contacts.find(x=>x.org_id===orgId && !x.archived && x.email);
+  const zip = String(o.address||'').match(/\b(\d{5})(?:-\d{4})?\s*$/);
+  qbAddCustomer({ name:o.name, email:c?c.email:'', phone:o.phone, street:String(o.address||'').split(',')[0], city:o.city, zip:zip?zip[1]:'', orgId });
 }
 function crmIntsHtml(ints, showOrg){
   return ints.map(i=>{ const who = (i.contact_ids||[]).map(crmContact).filter(Boolean).map(c=>c.name).join(', '), opp = i.opp_id && crmOpp(i.opp_id);
@@ -4322,7 +4328,7 @@ const PLOG_KINDS = { visit:['📍','Site visit'], call:['📞','Call'], meeting:
 async function pmLoadDirectory(){
   try{
     const [o,c,pp,lg,v,vd] = await Promise.all([
-      sbFetch('GET','/rest/v1/crm_orgs?select=id,name,type,city,address,website,phone,vendor_id,archived,archived_reason,archived_by,archived_at&order=name.asc&limit=5000'),
+      sbFetch('GET','/rest/v1/crm_orgs?select=id,name,type,city,address,website,phone,vendor_id,qb_customer_name,archived,archived_reason,archived_by,archived_at&order=name.asc&limit=5000'),
       sbFetch('GET','/rest/v1/crm_contacts?select=id,org_id,name,title,role,email,phone,archived&order=name.asc&limit=10000'),
       sbFetch('GET','/rest/v1/project_people?select=*&order=created_at.asc'),
       sbFetch('GET','/rest/v1/pm_log?select=*&order=happened_on.desc,created_at.desc&limit=3000'),
@@ -4393,7 +4399,7 @@ function pmDirectoryHtml(){
 }
 
 function dirOpenOrg(id){
-  const o = dirOrg(id); if(!o) return;
+  const o = dirOrg(id); if(!o) return; pm._dirOpen = id;
   const ppl = pm.dir.contacts.filter(c=>c.org_id===id && !c.archived), projs = dirProjectsFor(id);
   const logs = pm.log.filter(l=>l.org_id===id || (l.project_id && projs.some(p=>p.id===l.project_id))).slice(0,15);
   const paper = dirPaperwork(o);
@@ -4409,6 +4415,8 @@ function dirOpenOrg(id){
     </div>
     ${paper?`<div style="margin-top:10px;padding:8px 10px;background:var(--bg);border-radius:8px;font-size:13px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b>Paperwork</b> ${paper.length?dirPaperChips(o):'<span style="color:var(--text-3)">nothing required</span>'} <span style="font-size:11px;color:var(--text-3)">kept up to date by Ali on the Vendors tab</span></div>`
       :(['Consultant / engineer','Subcontractor','Vendor / supplier'].includes(o.type)?`<div style="margin-top:10px;font-size:12px;color:var(--text-3)">Not on the Vendors list yet, so nobody is tracking their W-9/COI. <a style="cursor:pointer;color:var(--green-dark)" onclick="dirAddToVendors('${id}')">Add to Vendors</a></div>`:'')}
+    ${dirGroupOf(o.type)==='clients' && !pmLimited() ? (o.qb_customer_name ? `<div style="margin-top:8px;font-size:12px;color:#15803d">✓ In QuickBooks as “${pmEsc(o.qb_customer_name)}”</div>`
+      : `<div style="margin-top:10px;font-size:12px;color:var(--text-3)">Not in QuickBooks yet. <a style="cursor:pointer;color:var(--green-dark)" onclick="dirOrgToQb('${id}')">＋ Add to QuickBooks</a></div>`) : ''}
     <div style="display:flex;justify-content:space-between;align-items:center;margin:14px 0 6px"><b style="font-size:13px">People</b><button class="pm-btn" onclick="dirEditContact('${id}')">+ Person</button></div>
     ${ppl.map(c=>`<div class="pm-row" style="padding:6px 4px;cursor:pointer" onclick="dirOpenContact('${c.id}')"><span style="flex:1"><b>${pmEsc(c.name)}</b>${c.title||c.role?` <span style="color:var(--text-3);font-size:12px">${pmEsc([c.title,c.role].filter(Boolean).join(' · '))}</span>`:''}</span>
       <span style="font-size:12px;color:var(--text-2)">${c.phone?pmEsc(c.phone):''}${c.phone&&c.email?' · ':''}${c.email?pmEsc(c.email):''}</span></div>`).join('') || '<div style="font-size:12px;color:var(--text-3)">No people yet.</div>'}
@@ -4458,6 +4466,12 @@ async function dirSaveOrg(id, after){
     if(after){ const [kind, pid, side] = after.split(':'); if(kind==='team') return dirTeamPicker(pid, side, org.id); }
     dirOpenOrg(org.id); pmRender();
   }catch(e){ err.textContent = 'Could not save: '+e.message; }
+}
+function dirOrgToQb(orgId){
+  const o = dirOrg(orgId); if(!o) return;
+  const c = pm.dir.contacts.find(x=>x.org_id===orgId && !x.archived && x.email);
+  const zip = String(o.address||'').match(/\b(\d{5})(?:-\d{4})?\s*$/);
+  qbAddCustomer({ name:o.name, email:c?c.email:'', phone:o.phone, street:String(o.address||'').split(',')[0], city:o.city, zip:zip?zip[1]:'', orgId });
 }
 async function dirAddToVendors(orgId, quiet){
   const o = dirOrg(orgId); if(!o || o.vendor_id) return;
@@ -12184,6 +12198,73 @@ async function qqLoadCustomers(){
   if(document.getElementById('quote-overlay')) renderQuoteBuilder();
 }
 
+// ── New customer → QuickBooks (from the quote builder, Pipeline or the Directory) ──
+// pre: { name, email, phone, street, city, state, zip, orgId }. On success links the directory org (qb_customer_name)
+// and, if a quote is open for that name, picks it as the quote's client.
+async function qbAddCustomer(pre){
+  pre = pre || {};
+  if(qqCustomers===null){ try{ await qqLoadCustomers(); }catch(e){} }
+  const norm = x=>String(x||'').toLowerCase().replace(/\b(the|of|schools?|local|city|district|inc|llc)\b/g,'').replace(/[^a-z0-9]/g,'');
+  const close = (qqCustomers||[]).filter(c=>{ const a = norm(c.name), b = norm(pre.name); return a && b && (a.includes(b) || b.includes(a)); }).slice(0,6);
+  const f = (id,l,v,ph,w)=>`<div style="${w||''}"><div class="pm-lbl">${l}</div><input id="qbc-${id}" class="pm-in" value="${escEst(v||'')}" placeholder="${escEst(ph||'')}"></div>`;
+  pmModal(`<div class="sheet-title" style="margin-bottom:2px">Add a customer to QuickBooks</div>
+    <div style="font-size:12px;color:var(--text-3);margin-bottom:12px">Creates the customer in QuickBooks right now, so you can send them quotes and invoices. Use the exact name you want on their paperwork.</div>
+    ${close.length?`<div style="background:#fef3c7;border:1px solid #fde68a;border-radius:8px;padding:8px 10px;font-size:13px;margin-bottom:10px"><b>Already in QuickBooks?</b> These look close:
+      ${close.map(c=>`<div style="margin-top:4px">• ${escEst(c.name)} <a style="cursor:pointer;color:var(--green-dark)" onclick="qbUseExisting(${escEst(JSON.stringify(c.name))},${pre.orgId?`'${pre.orgId}'`:'null'})">use this one</a></div>`).join('')}</div>`:''}
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+      ${f('name','Customer name',pre.name,'e.g. Logan Elm Local Schools','grid-column:1/-1')}
+      ${f('email','Billing email',pre.email,'where invoices go')}
+      ${f('phone','Phone',pre.phone)}
+      ${f('street','Street',pre.street,'','grid-column:1/-1')}
+      ${f('city','City',pre.city)}
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">${f('state','State',pre.state||'OH')}${f('zip','ZIP',pre.zip)}</div>
+    </div>
+    <div id="qbc-err" style="color:#b91c1c;font-size:12px;margin-top:8px"></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
+      <button class="pm-btn" onclick="document.getElementById('pm-overlay').remove()">Cancel</button>
+      <button class="pm-btn primary" id="qbc-save" onclick="qbSaveCustomer(${pre.orgId?`'${pre.orgId}'`:'null'})">Add to QuickBooks</button></div>`, 560);
+  if(typeof pmStyles==='function') pmStyles();
+  setTimeout(()=>document.getElementById('qbc-name')?.focus(), 0);
+}
+async function qbSaveCustomer(orgId){
+  const g = k=>(document.getElementById('qbc-'+k).value||'').trim(), err = document.getElementById('qbc-err'), btn = document.getElementById('qbc-save');
+  const customer = { name:g('name'), email:g('email'), phone:g('phone'), street:g('street'), city:g('city'), state:g('state'), zip:g('zip') };
+  if(!customer.name){ err.textContent = 'Add the customer name.'; return; }
+  btn.disabled = true; btn.textContent = 'Adding…'; err.textContent = '';
+  try{
+    if(typeof ensureFreshToken==='function') await ensureFreshToken();
+    const r = await fetch('/.netlify/functions/qb-customers', { method:'POST', headers:{ 'Content-Type':'application/json', Authorization:'Bearer '+(currentToken||'') }, body: JSON.stringify({ customer }) });
+    const d = await r.json().catch(()=>({}));
+    if(r.status===409 && d.existing){
+      err.innerHTML = `${escEst(d.error)} <a style="cursor:pointer;color:var(--green-dark)" onclick="qbUseExisting(${escEst(JSON.stringify(d.existing.name))},${orgId?`'${orgId}'`:'null'})">Use it</a>`;
+      if(qqCustomers && !qqCustomers.some(c=>c.id===d.existing.id)) qqCustomers.push(d.existing);
+      btn.disabled = false; btn.textContent = 'Add to QuickBooks'; return;
+    }
+    if(!r.ok) throw new Error(d.error || ('error '+r.status));
+    (qqCustomers = qqCustomers || []).push(d.customer); qqCustomers.sort((a,b)=>a.name.localeCompare(b.name));
+    await qbUseExisting(d.customer.name, orgId, true);
+    pmToast(`✓ ${d.customer.name} added to QuickBooks`);
+  }catch(e){ err.textContent = 'Couldn’t add it: '+e.message; btn.disabled = false; btn.textContent = 'Add to QuickBooks'; }
+}
+// Link a QuickBooks customer name to the directory org and/or the open quote
+async function qbUseExisting(name, orgId, quiet){
+  document.getElementById('pm-overlay')?.remove();
+  if(orgId){
+    try{ await sbFetch('PATCH', `/rest/v1/crm_orgs?id=eq.${orgId}`, { qb_customer_name:name, updated_at:new Date().toISOString() }); }catch(e){ console.warn(e); }
+    const a = typeof crm!=='undefined' && crm.orgs && crm.orgs.find(o=>o.id===orgId); if(a) a.qb_customer_name = name;
+    const b = typeof pm!=='undefined' && pm.dir && pm.dir.orgs.find(o=>o.id===orgId); if(b) b.qb_customer_name = name;
+    if(typeof crm!=='undefined' && crm.sub==='org' && crm.orgId===orgId && view==='crm') crmRender();
+    if(typeof pm!=='undefined' && pm._dirOpen===orgId && !document.getElementById('quote-overlay')) dirOpenOrg(orgId);
+  }
+  if(document.getElementById('quote-overlay') && typeof qq!=='undefined' && qq && (!qq.client || !qq.client.id)) await qqPickClient(name);
+  if(!quiet) pmToast(`Linked to ${name} in QuickBooks`);
+}
+function qqAddClientToQb(){
+  const p = qq.prefill || {};
+  const cityMatch = String(p.city_line||'').match(/^\s*([^,]+),\s*([A-Za-z]{2})?\s*(\d{5})?/) || [];
+  qbAddCustomer({ name: qq.client ? qq.client.name : '', email: p.contact_email, street: p.street, city: cityMatch[1], state: cityMatch[2], zip: cityMatch[3] });
+}
+
 // Pick the client: fills logo/colors/contact from the client library, then address/email from QuickBooks.
 async function qqPickClient(name){
   name = (name||'').trim();
@@ -12341,6 +12422,7 @@ function renderQuoteBuilder(){
       ${qq.client?`<div style="display:flex;align-items:center;gap:8px;padding-bottom:4px">
         ${qq.logo?`<img src="${qq.logo}" style="height:40px;border:1px solid var(--border);border-radius:4px;padding:2px;background:#fff">`:`<span style="font-size:12px;color:#b91c1c">No logo saved</span>`}
         <span style="font-size:11px;color:${qq.client.id?'#15803d':'#b45309'}">${qq.client.id?'✓ In QuickBooks':'Not a QuickBooks customer yet'}</span>
+        ${!qq.client.id && !locked ? `<button onclick="qqAddClientToQb()" class="site-chip" style="padding:5px 10px;font-size:12px">＋ Add to QuickBooks</button>` : ''}
       </div>`:''}
     </div>
     <div style="margin-top:12px">${lbl('Describe the work')}

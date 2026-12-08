@@ -11603,11 +11603,61 @@ function openVendor(id){
         <label class="site-chip" style="padding:5px 10px;font-size:12px;cursor:pointer">📎 Upload<input type="file" accept=".pdf,.png,.jpg,.jpeg" style="display:none" onchange="vendUpload('${v.id}',this.files[0]);this.value=''"></label>
         <span style="font-size:11px;color:var(--text-3)">Claude reads the dates and checks additional insured.</span></div></div>
     <div style="display:flex;justify-content:space-between;gap:8px;margin-top:16px;flex-wrap:wrap">
+      <span style="display:flex;gap:6px;flex-wrap:wrap">
       <button class="site-chip" style="padding:6px 12px" onclick="vendRequest('${v.id}')">✉ Request documents${v.last_requested_at?` <span style="font-size:11px;color:var(--text-3)">(last ${fmt(String(v.last_requested_at).slice(0,10))})</span>`:''}</button>
+      <button class="site-chip" style="padding:6px 12px" onclick="vendLogAsk('${v.id}')" title="You asked them by phone, text, your own email or in person: record it here">📝 Log a request made outside the tracker</button></span>
+      ${vendReqLogHtml(v)}
       <span style="display:flex;gap:6px;margin-left:auto">
         ${canVendAdmin()?`<button class="site-chip" style="padding:6px 12px" onclick="vendArchive('${v.id}',${!v.archived})" title="${v.archived?'Make this vendor active again':'No longer doing business: hide from the lists and alerts. They come back automatically if a new invoice arrives.'}">${v.archived?'Unarchive':'Archive'}</button>
         <button class="site-chip" style="padding:6px 12px;color:#b91c1c" onclick="vendDelete('${v.id}')" title="Remove this vendor and their documents completely">Delete</button>`:''}
         <button class="btn-cancel" style="flex:none" onclick="document.getElementById('vend-overlay').remove();renderVendors()">Done</button></span></div>`, 700);
+}
+// ── Requests made outside the tracker (phone, text, own email, in person) ──
+const VEND_HOW = ['Phone call','Text','Email (outside the tracker)','In person','Other'];
+function vendReqLogHtml(v){
+  const log = Array.isArray(v.request_log) ? v.request_log : [];
+  if(!log.length) return '';
+  const e = s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const who = m=>m ? (typeof getDisplayName==='function' ? getDisplayName(m) : m.split('@')[0]) : '';
+  const day = d=>new Date(String(d).length<=10 ? d+'T12:00:00' : d).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'});
+  return `<div style="width:100%;margin-top:8px;font-size:12px"><div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:var(--text-3);margin-bottom:4px">Requests for documents</div>
+    ${log.slice(0,6).map(x=>`<div style="padding:3px 0;border-top:1px solid var(--border)"><b>${day(x.at)}</b> · ${e(x.how||'')}${x.by?` · ${e(who(x.by))}`:''}${x.note?` · <span style="color:var(--text-2)">${e(x.note)}</span>`:''}</div>`).join('')}
+    ${log.length>6?`<div style="color:var(--text-3);padding-top:3px">…and ${log.length-6} earlier</div>`:''}</div>`;
+}
+function vendLogAsk(id){
+  const v = vendors.find(x=>x.id===id); if(!v) return;
+  document.getElementById('vlog-overlay')?.remove();
+  const today = new Date().toLocaleDateString('en-CA');
+  const inp = 'width:100%;box-sizing:border-box;font-size:14px;padding:8px 10px;border:1px solid var(--border-2);border-radius:8px;background:var(--bg);color:var(--text);font-family:inherit';
+  const o = document.createElement('div'); o.className = 'modal-overlay centered'; o.id = 'vlog-overlay'; o.style.zIndex = '10070';
+  o.innerHTML = `<div class="modal-sheet" style="max-width:460px"><div class="sheet-handle"></div>
+    <div class="sheet-title" style="margin-bottom:2px">📝 Log a request</div>
+    <div style="font-size:13px;color:var(--text-2);margin-bottom:12px">${String(v.name).replace(/</g,'&lt;')}: record that someone asked for their paperwork outside the tracker. It updates “Last day requested” so the weekly reminder waits a week before nagging again.</div>
+    <label style="font-size:12px;font-weight:600">Date asked</label><input id="vlog-date" type="date" value="${today}" max="${today}" style="${inp};margin:3px 0 10px">
+    <label style="font-size:12px;font-weight:600">How</label><select id="vlog-how" style="${inp};margin:3px 0 10px">${VEND_HOW.map(h=>`<option>${h}</option>`).join('')}</select>
+    <label style="font-size:12px;font-weight:600">Note <span style="font-weight:400;color:var(--text-3)">(optional: who you talked to, what they said)</span></label>
+    <input id="vlog-note" placeholder="e.g. Talked to Holly, sending W-9 Friday" style="${inp};margin:3px 0 4px">
+    <div id="vlog-err" style="color:#b91c1c;font-size:12px;min-height:16px"></div>
+    <div class="sheet-actions"><button class="btn-cancel" onclick="document.getElementById('vlog-overlay').remove()">Cancel</button><button class="btn-save" id="vlog-go" onclick="vendLogSave('${v.id}')">Save</button></div></div>`;
+  o.onclick = e=>{ if(e.target===o) o.remove(); };
+  document.body.appendChild(o);
+}
+async function vendLogSave(id){
+  const v = vendors.find(x=>x.id===id); if(!v) return;
+  const date = document.getElementById('vlog-date').value, how = document.getElementById('vlog-how').value, note = document.getElementById('vlog-note').value.trim();
+  const err = document.getElementById('vlog-err'), btn = document.getElementById('vlog-go');
+  if(!date){ err.textContent = 'Pick the date you asked.'; return; }
+  if(date > new Date().toLocaleDateString('en-CA')){ err.textContent = 'That date is in the future.'; return; }
+  const entry = { at: date, how, by: (currentUser&&currentUser.email)||'', note, manual: true };
+  const log = [entry, ...(Array.isArray(v.request_log) ? v.request_log : [])].sort((a,b)=>String(b.at).localeCompare(String(a.at))).slice(0, 50);
+  const upd = { request_log: log };
+  // only move "Last day requested" forward (logging an older call shouldn't hide a newer request)
+  const asked = new Date(date+'T12:00:00').toISOString();
+  if(!v.last_requested_at || String(v.last_requested_at).slice(0,10) < date) upd.last_requested_at = asked;
+  btn.disabled = true; btn.textContent = 'Saving…';
+  try{ await sbFetch('PATCH', `/rest/v1/vendors?id=eq.${id}`, upd); Object.assign(v, upd);
+    document.getElementById('vlog-overlay').remove(); openVendor(id); if(typeof pmToast==='function') pmToast('✓ Request logged'); }
+  catch(e){ err.textContent = 'Not saved: ' + e.message; btn.disabled = false; btn.textContent = 'Save'; }
 }
 async function vendSave(id, fields, reopen=true){
   const v = vendors.find(x=>x.id===id); if(!v) return;
@@ -11788,6 +11838,7 @@ async function vendReqSend(){
     const ref = `Ref V-${String(v.id).slice(0,6).toUpperCase()}`, subject = /Ref\s*V-[0-9a-f]{6}/i.test(s.subject) ? s.subject : `${s.subject} (${ref})`;
     const r = await invAction({ action:'send_plain_gmail', to:s.to, cc:s.cc, subject, body:s.body, vendor_id:v.id, log_as:'vendor_docs_requested', reply_to:VEND_DOCS_REPLY_TO, from_billing:vendSendAsBilling });
     const upd = { last_requested_at: new Date().toISOString() };
+    upd.request_log = [{ at: upd.last_requested_at, how: 'Tracker email', by: (currentUser&&currentUser.email)||'', note: 'Sent to ' + s.to.trim(), manual: false }, ...(Array.isArray(v.request_log) ? v.request_log : [])].slice(0, 50);
     if(!v.reviewed_at && canVendAdmin()){ upd.reviewed_by = (currentUser&&currentUser.email)||''; upd.reviewed_at = new Date().toISOString(); }
     if(!v.contact_email && !v.billing_email) upd.contact_email = s.to.split(/[,;]/)[0].trim();
     await vendSave(v.id, upd, false);
@@ -12115,8 +12166,10 @@ function payTrackerInvoice(b){
   const numMatch = f=>{ const fn = payNorm(f.invoiceNum); return n && fn && (fn===n || fn.replace(/^0+/,'')===n.replace(/^0+/,'')); };
   return (n && files.find(f=>numMatch(f) && (payVendorsMatch(f.vendorName,b.vendor_name) || !f.vendorName)))
     || (n && n.length>=4 && files.find(f=>numMatch(f) && f.amount!=null && Math.abs(Number(f.amount)-Number(b.total))<0.01))   // same # and amount, vendor named differently (AGI vs Associated Graphics)
-    || files.find(f=>f.amount!=null && Math.abs(Number(f.amount)-Number(b.total))<0.01 && payVendorsMatch(f.vendorName,b.vendor_name)
-        && (!f.invoiceDate || !b.txn_date || Math.abs(new Date(f.invoiceDate)-new Date(b.txn_date)) < 60*864e5)) || null;
+    || files.filter(f=>f.amount!=null && Math.abs(Number(f.amount)-Number(b.total))<0.01 && payVendorsMatch(f.vendorName,b.vendor_name)
+        && (!f.invoiceDate || !b.txn_date || Math.abs(new Date(f.invoiceDate)-new Date(b.txn_date)) < 60*864e5))
+       // same amount every month (cleaning, rent…): take the invoice dated closest to the bill, not just the first one
+       .sort((x,y)=>Math.abs(new Date(x.invoiceDate||x.createdAt)-new Date(b.txn_date))-Math.abs(new Date(y.invoiceDate||y.createdAt)-new Date(b.txn_date)))[0] || null;
 }
 const PAY_NO_JOB = '(no job applied)';
 // One name per job: QuickBooks customer names ("Elgin Local School District") are matched to the tracker's client ("Elgin")
@@ -12147,6 +12200,9 @@ function renderPayBills(){
   const groupKey = r=>payGroup==='job' ? payJobOf(r) : r.b.vendor_name;
   // PM-approved tracker invoices that never became a QuickBooks bill (last 60 days)
   const billFiles = new Set(rows.map(r=>r.f && r.f.id).filter(Boolean));
+  // The same invoice uploaded twice: once one copy is matched to a QuickBooks bill, the other copy isn't "missing" either
+  const matchedKeys = new Set(rows.filter(r=>r.f && r.f.invoiceNum).map(r=>payNorm(r.f.invoiceNum)+'|'+Number(r.f.amount).toFixed(2)));
+  (typeof invoiceFiles!=='undefined'?invoiceFiles:[]).forEach(f=>{ if(f.invoiceNum && matchedKeys.has(payNorm(f.invoiceNum)+'|'+Number(f.amount).toFixed(2))) billFiles.add(f.id); });
   const cutoff = new Date(Date.now()-60*864e5).toISOString().slice(0,10);
   const notInQb = (typeof invoiceFiles!=='undefined'?invoiceFiles:[]).filter(f=>f.approvalStatus!=='pending' && f.approvalStatus!=='rejected' && f.approvalStatus!=='on_hold' && !billFiles.has(f.id) && (f.invoiceDate||f.createdAt||'').slice(0,10)>=cutoff && Number(f.amount)>0 && !(typeof isOverhead==='function' && false));
   const vendors = [...new Set(open.map(r=>r.b.vendor_name))].sort();
@@ -12230,7 +12286,7 @@ function renderPayBills(){
     ${(()=>{ if(!notInQb.length) return '';
       // Jason enters bills once or twice a week, so a few days' wait is normal. Age from when the PM approved it (or it was filed).
       const ENTRY_GRACE = 10;
-      const ageOf = f=>{ const d = String(f.approvedAt||f.createdAt||f.invoiceDate||'').slice(0,10); return d ? Math.floor((Date.now()-new Date(d+'T12:00:00'))/864e5) : 0; };
+      const ageOf = f=>{ const d = String(f.approvedAt||f.createdAt||f.invoiceDate||'').slice(0,10); return d ? Math.max(0, Math.floor((Date.now()-new Date(d+'T12:00:00'))/864e5)) : 0; };
       const withAge = notInQb.map(f=>({ f, age: ageOf(f) })).sort((a,b)=>b.age-a.age);
       const late = withAge.filter(x=>x.age>=ENTRY_GRACE), queued = withAge.filter(x=>x.age<ENTRY_GRACE);
       const row = ({f,age},isLate)=>{ const dup = f.invoiceNum && notInQb.some(g=>g!==f && payNorm(g.invoiceNum)===payNorm(f.invoiceNum) && Math.abs(Number(g.amount)-Number(f.amount))<0.01);
@@ -14606,6 +14662,7 @@ function render(){
   else if(view==='hours') renderHours();
   else if(view==='clients') renderClients();
   else if(view==='changelog') clRender();
+  else if(view==='agreements') agRefresh();
   else if(view==='labor') renderLabor();
   else if(view==='costing') renderCosting();
   else if(view==='pipeline') renderPipeline();

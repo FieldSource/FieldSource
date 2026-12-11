@@ -290,6 +290,24 @@ main{padding:12px 16px 100px}
 .declined-header{background:#fee2e2;border:1px solid #fca5a5;border-radius:var(--radius);padding:10px 14px;margin-bottom:12px;font-size:13px;color:#991b1b;font-weight:500}
 
 @media (max-width:820px){.ar-grid{grid-template-columns:1fr!important}}
+
+/* ☰ Menu: the area tabs and Business Ops' two rows are replaced by the slide-in menu */
+#portal-bar, #bizops-bar{display:none !important}
+#nav-loc{display:flex;align-items:center;gap:10px;padding:8px 14px;background:var(--green-dark);color:#fff;font-size:14px}
+#nav-loc .nav-btn-menu{display:flex;align-items:center;gap:7px;background:rgba(255,255,255,.14);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:8px;padding:6px 12px;font-size:14px;font-weight:600;cursor:pointer;font-family:inherit;flex-shrink:0}
+#nav-loc .nav-btn-menu:hover{background:rgba(255,255,255,.24)}
+#nav-crumb{cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#nav-drawer .nav-dim{position:fixed;inset:0;background:rgba(0,0,0,.35);opacity:0;transition:opacity .18s;z-index:10080}
+#nav-drawer .nav-panel{position:fixed;top:0;bottom:0;left:0;width:330px;max-width:88vw;background:var(--surface,#fff);color:var(--text);box-shadow:4px 0 24px rgba(0,0,0,.18);transform:translateX(-102%);transition:transform .18s ease-out;z-index:10081;display:flex;flex-direction:column}
+#nav-drawer.open .nav-dim{opacity:1} #nav-drawer.open .nav-panel{transform:none}
+#nav-drawer .nav-x{border:1px solid var(--border-2);background:var(--bg);color:var(--text);border-radius:6px;padding:3px 9px;cursor:pointer}
+#nav-drawer .nav-area{display:flex;align-items:center;gap:10px;width:100%;padding:11px 10px;margin-top:2px;border:none;background:none;border-radius:8px;font-size:15px;font-weight:700;color:var(--text);cursor:pointer;font-family:inherit}
+#nav-drawer .nav-area:hover{background:var(--bg)} #nav-drawer .nav-area.here{color:var(--green-dark)}
+#nav-drawer .nav-chev{transition:transform .15s;color:var(--text-3);transform:rotate(-90deg)} #nav-drawer .nav-chev.open{transform:none}
+#nav-drawer .nav-items{padding:0 0 6px 30px}
+#nav-drawer .nav-head{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:var(--text-3);padding:8px 10px 3px}
+#nav-drawer .nav-item{display:flex;align-items:center;gap:6px;width:100%;text-align:left;padding:8px 10px;border:none;background:none;border-radius:7px;font-size:14px;color:var(--text);cursor:pointer;font-family:inherit}
+#nav-drawer .nav-item:hover{background:var(--bg)} #nav-drawer .nav-item.active{background:var(--green-light,#e8f5e9);color:var(--green-dark);font-weight:700}
 </style>
 </head>
 <body>
@@ -436,6 +454,7 @@ main{padding:12px 16px 100px}
   </div>
 </div>
 
+<div id="nav-loc"><button class="nav-btn-menu" onclick="navOpen()" aria-label="Open the menu">☰ Menu</button><div id="nav-crumb" onclick="navOpen()" title="Open the menu"></div></div>
 <div class="view-bar" id="tracker-bar">
   <div class="view-bar-row">
     <button class="vtab active" onclick="setView('week')">This week</button>
@@ -4001,7 +4020,8 @@ function trailerConflictJob(trailerName, startDate, duration, excludeId){
 
 let currentPortal = 'tracker';
 
-function setPortal(portal){
+function setPortal(portal, then){
+  // then: optional; when the ☰ Menu opens a specific page, it runs instead of the area's default page
   currentPortal = portal;
   // Update portal tab active states
   document.querySelectorAll('.portal-tab').forEach(t=>t.classList.remove('active'));
@@ -4024,18 +4044,18 @@ function setPortal(portal){
     document.getElementById('main-content').innerHTML = '<div style="text-align:center;padding:40px;color:var(--text-3)">Loading...</div>';
   }
   // Navigate to default view for portal
-  if(portal==='tracker') setView('week');
+  if(portal==='tracker'){ if(then) then(); else setView('week'); }
   else if(portal==='bizops'){
     // Default to Approvals. PO and costs still load in the background for the other tabs.
     loadPipelines().then(()=>{ loadPO(); loadCosts(); }).catch(e=>console.error(e));
-    Promise.all([loadInvApproval(),loadInvoices()]).then(()=>setView('inv-approval'));
+    if(then) then(); else Promise.all([loadInvApproval(),loadInvoices()]).then(()=>setView('inv-approval'));
   }
   else if(portal==='consulting'){
-    loadConsulting().then(()=>{ if(pm._goto){ pm.sel = pm._goto; pm._goto = null; pmShow('projects'); } else pmShow(pmMe() ? 'mywork' : 'overview'); });
+    loadConsulting().then(()=>{ if(then){ then(); return; } if(pm._goto){ pm.sel = pm._goto; pm._goto = null; pmShow('projects'); } else pmShow(pmMe() ? 'mywork' : 'overview'); });
   }
   else if(portal==='pipeline'){
     if(!canPipeline()){ setPortal('tracker'); return; }
-    crm.loaded = false; crmShow(crm.sub==='org' ? 'org' : (crm.sub||'board'));
+    crm.loaded = false; if(then) then(); else crmShow(crm.sub==='org' ? 'org' : (crm.sub||'board'));
   }
   else if(portal==='mylist'){
     if(!canMyList()){ setPortal('tracker'); return; }
@@ -4043,6 +4063,7 @@ function setPortal(portal){
   }
   else if(portal==='fleet'){
     loadFleet().then(()=>{
+      if(then){ then(); return; }
       view='fleet-loans';
       document.querySelectorAll('.vtab').forEach(t=>t.classList.remove('active'));
       const bar = document.getElementById('fleet-bar');
@@ -14626,6 +14647,107 @@ function clRender(){
 }
 // =================== END CHANGE LOG & HISTORY ===================
 
+// =================== ☰ MENU (one place to go anywhere) ===================
+// Replaces the two rows of tabs in Business Ops and the area tabs: a menu that slides in from the left,
+// with a drop-down per area. It reads the existing tab buttons, so it shows only what each person can open,
+// with the same badges, and clicking an item runs that tab's own button.
+const NAV_AREAS = [
+  { p:'tracker',    label:'Tracker',      icon:'📅', bar:'tracker-bar' },
+  { p:'bizops',     label:'Business Ops', icon:'💼', groups:[['ap','Accounts Payable'],['ar','Accounts Receivable'],['jc','Job Costs']] },
+  { p:'consulting', label:'Design',       icon:'🎨', bar:'consulting-bar' },
+  { p:'pipeline',   label:'Pipeline',     icon:'📈', bar:'pipeline-bar' },
+  { p:'fleet',      label:'Fleet',        icon:'🚚', bar:'fleet-bar' },
+  { p:'mylist',     label:'My List',      icon:'✓',  single:true },
+];
+const navOpenAreas = new Set();
+const navText = b=>{ const c = b.cloneNode(true); c.querySelectorAll('span').forEach(x=>{ if(/^\s*\d*\s*$/.test(x.textContent)) x.remove(); }); return c.textContent.replace(/\s+/g,' ').trim(); };
+function navAreaOk(a){ const t = document.getElementById('ptab-'+a.p); return a.p==='tracker' ? (!t || t.style.display!=='none') : !!t && t.style.display!=='none'; }
+function navItems(a){
+  if(a.single) return [];
+  if(a.groups){
+    const out = [];
+    a.groups.forEach(([g,glabel])=>{
+      const items = Object.entries(BIZ_TAB_OF).filter(([v])=>BIZ_GROUP_OF[v]===g).map(([v,id])=>document.getElementById(id)).filter(b=>b && !(b.dataset.alwaysHidden==='1' || (b.dataset.alwaysHidden===undefined && b.style.display==='none')));
+      if(items.length) out.push({ heading:glabel }, ...items.map(b=>({ btn:b, group:glabel })));
+    });
+    const cl = document.getElementById('changelog-group');
+    if(cl && cl.style.display!=='none') out.push({ heading:'Admin' }, { btn:cl, group:'Admin' });
+    return out;
+  }
+  const bar = document.getElementById(a.bar); if(!bar) return [];
+  let bs = [...bar.querySelectorAll('.vtab')];
+  if(a.p==='consulting' && typeof pmLimited==='function' && pmLimited()) bs = bs.filter(b=>['mywork','projects'].includes(b.dataset.pm));
+  else bs = bs.filter(b=>b.style.display!=='none');
+  return bs.map(b=>({ btn:b }));
+}
+function navHere(){
+  const a = NAV_AREAS.find(x=>x.p===currentPortal) || NAV_AREAS[0];
+  if(a.single) return { a, item:null, group:'' };
+  const it = navItems(a).find(i=>i.btn && i.btn.classList.contains('active'));
+  return { a, item: it ? it.btn : null, group: it ? (it.group||'') : '' };
+}
+function navCrumb(){
+  const el = document.getElementById('nav-crumb'); if(!el) return;
+  const h = navHere();
+  el.innerHTML = `<span style="opacity:.75">${h.a.icon} ${h.a.label}</span>${h.group?` <span style="opacity:.5">›</span> <span style="opacity:.75">${h.group}</span>`:''}${h.item?` <span style="opacity:.5">›</span> <b>${pmEscNav(navText(h.item))}</b>`:''}`;
+}
+const pmEscNav = s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function navOpen(){
+  document.getElementById('nav-drawer')?.remove();
+  const here = navHere(); navOpenAreas.add(here.a.p);
+  const d = document.createElement('div'); d.id = 'nav-drawer';
+  d.innerHTML = `<div class="nav-dim" onclick="navClose()"></div>
+    <aside class="nav-panel" role="dialog" aria-label="Menu">
+      <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 16px 8px"><b style="font-size:16px">Go to…</b>
+        <button onclick="navClose()" class="nav-x" aria-label="Close">✕</button></div>
+      <div style="padding:0 16px 10px"><input id="nav-q" placeholder="Type to find a page (e.g. vendors)" oninput="navRender()" autocomplete="off"
+        style="width:100%;box-sizing:border-box;font-size:14px;padding:8px 10px;border:1px solid var(--border-2);border-radius:8px;background:var(--bg);color:var(--text);font-family:inherit"></div>
+      <div id="nav-list" style="overflow-y:auto;flex:1;padding:0 8px 20px"></div></aside>`;
+  document.body.appendChild(d);
+  navRender();
+  requestAnimationFrame(()=>d.classList.add('open'));
+  setTimeout(()=>{ const q = document.getElementById('nav-q'); if(q && window.innerWidth > 700) q.focus(); }, 50);
+}
+function navClose(){ const d = document.getElementById('nav-drawer'); if(!d) return; d.classList.remove('open'); setTimeout(()=>d.remove(), 180); }
+function navToggle(p){ navOpenAreas.has(p) ? navOpenAreas.delete(p) : navOpenAreas.add(p); navRender(); }
+function navRender(){
+  const list = document.getElementById('nav-list'); if(!list) return;
+  const q = ((document.getElementById('nav-q')||{}).value||'').trim().toLowerCase();
+  const here = navHere();
+  window._navBtns = [];
+  list.innerHTML = NAV_AREAS.filter(navAreaOk).map(a=>{
+    const items = navItems(a);
+    const match = it=>!q || navText(it.btn).toLowerCase().includes(q) || a.label.toLowerCase().includes(q) || (it.group||'').toLowerCase().includes(q);
+    const shown = items.filter(it=>it.heading || match(it)).filter((it,i,arr)=>!it.heading || (arr[i+1] && !arr[i+1].heading));
+    if(q && !shown.some(i=>i.btn) && !(a.single && a.label.toLowerCase().includes(q))) return '';
+    const open = q || navOpenAreas.has(a.p);
+    const isHere = here.a.p===a.p;
+    if(a.single) return `<button class="nav-area${isHere?' here':''}" onclick="navGo('${a.p}',null)"><span>${a.icon}</span><span style="flex:1;text-align:left">${a.label}</span></button>`;
+    return `<button class="nav-area${isHere?' here':''}" onclick="navToggle('${a.p}')" aria-expanded="${open}"><span>${a.icon}</span><span style="flex:1;text-align:left">${a.label}</span><span class="nav-chev${open?' open':''}">▾</span></button>
+      ${open ? `<div class="nav-items">${shown.map(it=>{
+        if(it.heading) return `<div class="nav-head">${it.heading}</div>`;
+        const k = window._navBtns.push(it.btn) - 1, active = isHere && it.btn.classList.contains('active');
+        return `<button class="nav-item${active?' active':''}" onclick="navGo('${a.p}',${k})">${it.btn.innerHTML}</button>`; }).join('')}</div>` : ''}`;
+  }).join('') || '<div style="padding:16px;color:var(--text-3);font-size:13px">Nothing matches.</div>';
+}
+function navGo(p, k){
+  const btn = k==null ? null : (window._navBtns||[])[k];
+  navClose();
+  const run = ()=>{ if(btn) btn.click(); };
+  if(currentPortal!==p) setPortal(p, btn ? run : undefined);
+  else run();
+  window.scrollTo({ top:0 });
+}
+document.addEventListener('keydown', e=>{ if(e.key==='Escape' && document.getElementById('nav-drawer')) navClose(); });
+// keep "where am I" current: any tab highlight change updates it
+(function(){
+  let t = null;
+  const kick = ()=>{ clearTimeout(t); t = setTimeout(navCrumb, 30); };
+  const start = ()=>{ const body = document.getElementById('app-body'); if(!body) return;
+    new MutationObserver(kick).observe(body, { subtree:true, attributes:true, attributeFilter:['class'] }); kick(); };
+  if(document.readyState==='loading') document.addEventListener('DOMContentLoaded', start); else start();
+})();
+// =================== END ☰ MENU ===================
 // ===================== BUSINESS OPS: grouped tabs =====================
 const BIZ_GROUP_OF = { invoices:'ap', 'inv-approval':'ap', paybills:'ap', vendors:'ap', agreements:'ap', receipts:'ap', estimates:'ar', receivables:'ar',
   costs:'jc', costing:'jc', labor:'jc', materials:'jc', pipeline:'jc', po:'jc', clients:'jc' };

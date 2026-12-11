@@ -19935,7 +19935,7 @@ function showApp(){
   const ajb = document.getElementById('add-job-btn');
   if(ajb) ajb.style.display = isScheduler ? '' : 'none';
   const newWoBtn = document.getElementById('new-wo-btn');
-  if(newWoBtn) newWoBtn.style.display = '';
+  if(newWoBtn) newWoBtn.style.display = 'none';   // hidden for now (Jake, Dec 2026); work orders still open from Tracker → Work Orders
 
   // Show/hide tabs based on role
   // Show pipeline tab only for Jake and Ryan

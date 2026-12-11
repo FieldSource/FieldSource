@@ -9767,8 +9767,10 @@ let estimateClientFilter = ''; // '' = all clients, '__none__' = no client set
 let estimateCreatedTo = '';
 
 var estQuoteIds = new Set();   // estimates built in the quote builder (their client-style quote can be reopened)
+var estSignedIds = null;       // estimates with a signed quote on file (null until loaded)
 async function loadEstimates(){
   try {
+    sbFetch('GET', '/rest/v1/estimate_files?kind=eq.signed&select=estimate_id').then(r=>{ estSignedIds = new Set((r||[]).map(x=>String(x.estimate_id))); if(typeof view!=='undefined' && view==='estimates' && typeof renderEstimates==='function') renderEstimates(); }).catch(()=>{});
     sbFetch('GET', '/rest/v1/estimate_quotes?select=estimate_id').then(r=>{ estQuoteIds = new Set((r||[]).map(x=>x.estimate_id)); }).catch(()=>{});
     ecLoadAll().then(()=>{ if(typeof view!=='undefined' && view==='estimates' && typeof renderEstimates==='function') renderEstimates(); });
     const data = await sbFetch('GET', '/rest/v1/estimates?select=*&order=est_due_date.asc,project_name.asc');
@@ -9985,7 +9987,7 @@ function renderEstimates(){
         <div style="font-size:12px;color:var(--text-2)">${e.type}</div>
         <div style="font-size:12px;color:var(--text)">
           <div style="font-weight:600">${e.amount!=null?fmtEstMoney(e.amount):'<span style="color:var(--text-3);font-weight:400">—</span>'}</div>
-          ${ecBadge(e)}
+          ${ecBadge(e)}${estSignedBadge(e)}
         </div>
         <div style="font-size:12px;color:var(--text)">${(()=>{ const b = estRowBilling(e); if(!b) return '<span style="color:var(--text-3)">—</span>';
           const pct = b.contract ? Math.min(100, Math.max(0, b.billed/b.contract*100)) : 0, over = b.billed > b.contract + 0.5 && b.contract;
@@ -10045,7 +10047,7 @@ async function estQuickStatus(id, status){
     }
     if(view==='estimates') renderEstimates();
     if(document.getElementById('est-pm-slot')){ document.querySelectorAll('.modal-overlay').forEach(o=>o.remove()); openEstimateDetail(id); }
-    if(typeof pmToast==='function') pmToast(status==='Approved' ? `✓ Accepted${qbMsg}. Next: Set up job, or upload the PO.` : status==='Declined' ? `Declined${qbMsg}` : `Reopened${qbMsg}`);
+    if(typeof pmToast==='function') pmToast(status==='Approved' ? `✓ Accepted${qbMsg}. Next: upload the signed quote (or PO), then Set up job.` : status==='Declined' ? `Declined${qbMsg}` : `Reopened${qbMsg}`);
     else if(qbMsg) alert(qbMsg.trim());
   }catch(x){ alert('Could not update: '+x.message); }
 }
@@ -12286,7 +12288,7 @@ function renderPayBills(){
     ${(()=>{ if(!notInQb.length) return '';
       // Jason enters bills once or twice a week, so a few days' wait is normal. Age from when the PM approved it (or it was filed).
       const ENTRY_GRACE = 10;
-      const ageOf = f=>{ const d = String(f.approvedAt||f.createdAt||f.invoiceDate||'').slice(0,10); return d ? Math.max(0, Math.floor((Date.now()-new Date(d+'T12:00:00'))/864e5)) : 0; };
+      const ageOf = f=>{ const d = String(f.approvedAt||f.uploadedAt||f.createdAt||f.invoiceDate||'').slice(0,10);   /* count from when it reached us, not the vendor's invoice date */ return d ? Math.max(0, Math.floor((Date.now()-new Date(d+'T12:00:00'))/864e5)) : 0; };
       const withAge = notInQb.map(f=>({ f, age: ageOf(f) })).sort((a,b)=>b.age-a.age);
       const late = withAge.filter(x=>x.age>=ENTRY_GRACE), queued = withAge.filter(x=>x.age<ENTRY_GRACE);
       const row = ({f,age},isLate)=>{ const dup = f.invoiceNum && notInQb.some(g=>g!==f && payNorm(g.invoiceNum)===payNorm(f.invoiceNum) && Math.abs(Number(g.amount)-Number(f.amount))<0.01);
@@ -16249,21 +16251,35 @@ async function savePmAssign(estId, remove){
     updateApprovalBell();
   }catch(ex){ err.textContent = 'Could not save: ' + ex.message + (/pm_email|ap_project/.test(ex.message)?' (run the project manager SQL in Supabase first)':''); }
 }
-// ---- PO and approval documents on an estimate (PO PDF, or a PDF of the approving email/text) ----
+// ---- Signed quote, PO and approval documents on an estimate ----
+function estIsAccepted(e){ return !!e && !estIsDead(e) && (e.status==='Approved' || e.qbStatus==='Accepted' || e.qbStatus==='Closed'); }
+function estSignedBadge(e){
+  if(!estSignedIds || !estIsAccepted(e)) return '';
+  return estSignedIds.has(String(e.id))
+    ? `<div title="Signed quote on file" style="font-size:10px;color:#166534;margin-top:2px">✍ signed</div>`
+    : `<div title="Accepted, but no signed quote uploaded yet. Open it to upload." style="font-size:10px;color:#b45309;margin-top:2px">✍ no signed copy</div>`;
+}
 async function estDocsRender(e){
   const slot = document.getElementById('est-docs-slot'); if(!slot || !e) return;
   let docs = [];
   try{ docs = (await sbFetch('GET', `/rest/v1/estimate_files?estimate_id=eq.${encodeURIComponent(e.id)}&select=*&order=created_at.desc`))||[]; }
   catch(err){ slot.innerHTML = /estimate_files/.test(err.message) ? '<div style="font-size:11px;color:var(--text-3);margin-top:10px">PO documents: run the quick-changes SQL to turn this on.</div>' : ''; return; }
-  const kindLbl = { po:'PO', approval:'Approval', other:'Document' };
-  slot.innerHTML = `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px;font-size:13px">
-    <span>📎 <b>PO &amp; approval documents</b></span>
+  const kindLbl = { signed:'Signed quote', po:'PO', approval:'Approval', other:'Document' };
+  const hasSigned = docs.some(d=>d.kind==='signed');
+  if(estSignedIds){ if(hasSigned) estSignedIds.add(String(e.id)); else estSignedIds.delete(String(e.id)); }
+  docs.sort((a,b)=>(b.kind==='signed')-(a.kind==='signed'));
+  const accepted = estIsAccepted(e);
+  slot.innerHTML = `${accepted && !hasSigned ? `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px;background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;padding:8px 12px;font-size:13px">
+      <span>✍ <b>No signed quote on file.</b> <span style="color:var(--text-2)">Upload the copy the client signed so we can always show what they agreed to.</span></span>
+      <label class="btn-save" style="flex:none;padding:5px 12px;font-size:13px;cursor:pointer;margin-left:auto">✍ Upload signed quote<input type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.heic,.doc,.docx" style="display:none" onchange="estDocUpload('${e.id}',this,'signed');this.value=''"></label></div>` : ''}
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px;font-size:13px">
+    <span>📎 <b>Signed quote, PO &amp; approval documents</b></span>
     ${docs.map(d=>`<span style="display:inline-flex;align-items:center;gap:4px;background:var(--bg);border:1px solid var(--border);border-radius:99px;padding:2px 4px 2px 9px;font-size:12px">
         <a style="cursor:pointer;color:var(--green-dark)" onclick="estDocOpen('${d.id}')" title="Added by ${escEst(d.uploaded_by||'')} ${new Date(d.created_at).toLocaleDateString('en-US')}">${kindLbl[d.kind]||'Document'}: ${escEst(d.file_name)}</a>
         ${d.kind==='po' && e.qbNumber ? `<button onclick="poReview('${d.id}','${e.id}')" style="border:1px solid var(--green);background:var(--green-light);color:var(--green-dark);border-radius:99px;cursor:pointer;font-size:11px;padding:1px 8px;font-family:inherit" title="Read this PO and mark the estimate approved">Read &amp; approve</button>` : ''}
         <button onclick="estDocDelete('${d.id}','${e.id}')" style="border:none;background:none;cursor:pointer;color:var(--text-3);font-size:11px" title="Remove">✕</button></span>`).join('') || '<span style="font-size:12px;color:var(--text-3)">none yet</span>'}
     <select id="est-doc-kind" style="font-size:12px;padding:3px 6px;border:1px solid var(--border-2);border-radius:6px;background:var(--bg);color:var(--text);font-family:inherit">
-      <option value="po">PO</option><option value="approval">Approval (email / text)</option><option value="other">Other</option></select>
+      <option value="signed">Signed quote</option><option value="po">PO</option><option value="approval">Approval (email / text)</option><option value="other">Other</option></select>
     <label style="font-size:12px;cursor:pointer;color:var(--green-dark);font-weight:600;border:1px dashed var(--border-2);border-radius:6px;padding:3px 9px">+ Upload<input type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.heic,.eml,.msg,.doc,.docx" style="display:none" onchange="estDocUpload('${e.id}',this)"></label>
   </div>`;
   window._estDocs = docs;

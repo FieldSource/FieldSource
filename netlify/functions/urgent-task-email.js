@@ -2,6 +2,7 @@
 // When someone marks a task 🚨 Urgent in the Design tab, this emails the person doing it right away
 // (instead of waiting for the Monday email). Sent through the sender's connected Gmail, or Jake's if theirs isn't connected.
 // POST { item_id }  with the tracker sign-in token. Records pm_items.urgent_sent_at.
+// POST { item_id, kind:'new_job' }: an accepted estimate was just sent to the design team (Estimates → 🎨 Send to design team).
 const SUPABASE_URL = 'https://pldlvtlbgxizbppaliag.supabase.co';
 const SB_KEY = process.env.SUPABASE_SERVICE_KEY;
 const SITE = process.env.URL || 'https://fieldsourcetracker.netlify.app';
@@ -40,29 +41,30 @@ exports.handler = async function (event) {
     const token = ((event.headers.authorization || event.headers.Authorization || '').match(/^Bearer\s+(.+)$/) || [])[1];
     const u = token && await (await fetch(`${SUPABASE_URL}/auth/v1/user`, { headers: { apikey: SB_KEY, Authorization: `Bearer ${token}` } })).json().catch(() => null);
     if (!u || !/@fieldsourceohio\.com$/i.test(u.email || '')) return json(401, { error: 'Sign in to the tracker first' });
-    const { item_id } = JSON.parse(event.body || '{}');
+    const { item_id, kind } = JSON.parse(event.body || '{}');
+    const newJob = kind === 'new_job';
     if (!item_id) return json(400, { error: 'item_id missing' });
     const [it] = await sb('GET', `pm_items?id=eq.${encodeURIComponent(item_id)}&select=*`) || [];
     if (!it) return json(404, { error: 'Task not found' });
-    if (!it.urgent) return json(400, { error: 'Task is not marked urgent' });
+    if (!it.urgent && !newJob) return json(400, { error: 'Task is not marked urgent' });
     const name = it.assigned_to || it.owner;
     const to = PEOPLE[name] || (/@/.test(name || '') ? name : '');
     if (!to) return json(400, { error: `no email on file for ${name || 'nobody assigned'}` });
     const [proj] = await sb('GET', `pm_projects?id=eq.${it.project_id}&select=name`) || [];
     const sender = u.email.toLowerCase(), fromName = Object.keys(PEOPLE).find(k => PEOPLE[k] === sender) || sender.split('@')[0];
-    const text = `${fromName} marked this task urgent for you:\n\n` +
+    const text = (newJob ? `${fromName} sent you a newly accepted job to schedule:\n\n` : `${fromName} marked this task urgent for you:\n\n`) +
       `${it.title}\n` +
       (proj ? `Project: ${proj.name}\n` : '') +
-      (it.due_date ? `Due: ${fmt(it.due_date)}\n` : '') +
+      (it.due_date ? `${newJob ? 'Schedule it by' : 'Due'}: ${fmt(it.due_date)}\n` : '') +
       (it.description ? `\n${it.description}\n` : '') +
       `\nOpen the tracker: ${SITE} → Design → My Work.\nReply to this email to answer ${fromName}.\n`;
-    const mail = { to: [to], replyTo: sender, subject: `🚨 Urgent: ${it.title}`, text };
+    const mail = { to: [to], replyTo: sender, subject: newJob ? `New job to schedule: ${String(it.title).replace(/^Schedule:\s*/i, "")}${proj ? ' (' + proj.name + ')' : ''}` : `🚨 Urgent: ${it.title}`, text };
     let sent = false;
     for (const s of [...new Set([sender, 'jake@fieldsourceohio.com'])]) {
       try { if (await gmailSend(s, mail)) { sent = true; break; } } catch (e) { console.error('urgent', e.message); }
     }
     if (!sent) return json(502, { error: 'no connected Gmail to send from (connect yours with the ✉ Connect Gmail button at the top of the tracker)' });
-    await sb('PATCH', `pm_items?id=eq.${it.id}`, { urgent_sent_at: new Date().toISOString() });
+    if (!newJob) await sb('PATCH', `pm_items?id=eq.${it.id}`, { urgent_sent_at: new Date().toISOString() });
     return json(200, { sent: true, to });
   } catch (e) {
     console.error(e);

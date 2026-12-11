@@ -9770,6 +9770,7 @@ var estQuoteIds = new Set();   // estimates built in the quote builder (their cl
 var estSignedIds = null;       // estimates with a signed quote on file (null until loaded)
 async function loadEstimates(){
   try {
+    sbFetch('GET', '/rest/v1/pm_projects?select=id,name').then(r=>{ estDesignProjects = {}; (r||[]).forEach(p=>{ estDesignProjects[p.id] = p.name; }); }).catch(()=>{});
     sbFetch('GET', '/rest/v1/estimate_files?kind=eq.signed&select=estimate_id').then(r=>{ estSignedIds = new Set((r||[]).map(x=>String(x.estimate_id))); if(typeof view!=='undefined' && view==='estimates' && typeof renderEstimates==='function') renderEstimates(); }).catch(()=>{});
     sbFetch('GET', '/rest/v1/estimate_quotes?select=estimate_id').then(r=>{ estQuoteIds = new Set((r||[]).map(x=>x.estimate_id)); }).catch(()=>{});
     ecLoadAll().then(()=>{ if(typeof view!=='undefined' && view==='estimates' && typeof renderEstimates==='function') renderEstimates(); });
@@ -9801,6 +9802,7 @@ async function loadEstimates(){
       lineItems: Array.isArray(r.line_items)?r.line_items:[],
       priorInvoices: Array.isArray(r.prior_invoices)?r.prior_invoices:[],
       pmEmail: r.pm_email||'', pmName: r.pm_name||'', apProject: r.ap_project||'', poNumber: r.po_number||'',
+      designProjectId: r.design_project_id||'', designSentAt: r.design_sent_at||'', designTaskId: r.design_task_id||'',
       tipsFeePct: r.tips_fee_pct!=null ? Number(r.tips_fee_pct) : 2, tipsFeePaidOn: r.tips_fee_paid_on||'',
       recurring: !!r.recurring, billFrequency: r.bill_frequency||'', billFirst: r.bill_first||'', billLast: r.bill_last||'', billAmount: r.bill_amount!=null ? Number(r.bill_amount) : null,
       qbSyncedAt: r.qb_synced_at||'',
@@ -9987,7 +9989,7 @@ function renderEstimates(){
         <div style="font-size:12px;color:var(--text-2)">${e.type}</div>
         <div style="font-size:12px;color:var(--text)">
           <div style="font-weight:600">${e.amount!=null?fmtEstMoney(e.amount):'<span style="color:var(--text-3);font-weight:400">—</span>'}</div>
-          ${ecBadge(e)}${estSignedBadge(e)}
+          ${ecBadge(e)}${estSignedBadge(e)}${estDesignBadge(e)}
         </div>
         <div style="font-size:12px;color:var(--text)">${(()=>{ const b = estRowBilling(e); if(!b) return '<span style="color:var(--text-3)">—</span>';
           const pct = b.contract ? Math.min(100, Math.max(0, b.billed/b.contract*100)) : 0, over = b.billed > b.contract + 0.5 && b.contract;
@@ -10047,7 +10049,7 @@ async function estQuickStatus(id, status){
     }
     if(view==='estimates') renderEstimates();
     if(document.getElementById('est-pm-slot')){ document.querySelectorAll('.modal-overlay').forEach(o=>o.remove()); openEstimateDetail(id); }
-    if(typeof pmToast==='function') pmToast(status==='Approved' ? `✓ Accepted${qbMsg}. Next: upload the signed quote (or PO), then Set up job.` : status==='Declined' ? `Declined${qbMsg}` : `Reopened${qbMsg}`);
+    if(typeof pmToast==='function') pmToast(status==='Approved' ? `✓ Accepted${qbMsg}. Next: upload the signed quote (or PO), Set up job, and Send to design team if they work on it.` : status==='Declined' ? `Declined${qbMsg}` : `Reopened${qbMsg}`);
     else if(qbMsg) alert(qbMsg.trim());
   }catch(x){ alert('Could not update: '+x.message); }
 }
@@ -16430,6 +16432,121 @@ function renderEstimatePm(e){
     : `<div style="display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid #fde68a;background:#fffbeb;border-radius:var(--radius-sm);margin-top:12px;font-size:13px">
         <span>👷 <b>Job not set up yet.</b> <span style="color:var(--text-3)">Pick the project manager (they approve vendor invoices) and the client.</span></span>
         <button class="site-chip active" style="margin-left:auto;padding:4px 12px;font-size:12px" onclick="openPmAssign('${e.id}')">Set up job</button></div>`;
+  slot.innerHTML += estDesignHtml(e);
+}
+// ── Accepted estimate → design team (only for jobs the design team works on) ──
+// Creates (or picks) a Design project, gives one person a "Schedule: …" task, copies the signed quote / PO into the
+// project's files, notes it in the project log, and tells them (Design → My Work notice, plus an email if asked).
+var estDesignProjects = {};   // design project id → name, for the estimate list badge
+function estDesignHtml(e){
+  if(!estIsAccepted(e)) return '';
+  if(e.designProjectId){
+    const name = estDesignProjects[e.designProjectId] || 'Design project';
+    return `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 12px;border:1px solid #c7d2fe;background:#eef2ff;border-radius:var(--radius-sm);margin-top:8px;font-size:13px">
+      <span>🎨 <b>With the design team</b> · ${escEst(name)}${e.designSentAt?` <span style="color:var(--text-3)">· sent ${new Date(e.designSentAt).toLocaleDateString('en-US',{month:'short',day:'numeric'})}</span>`:''}</span>
+      <button class="site-chip" style="margin-left:auto;padding:3px 10px;font-size:12px" onclick="estDesignGo('${e.designProjectId}')">Open in Design</button>
+      <button class="site-chip" style="padding:3px 10px;font-size:12px" onclick="estDesignOpen('${e.id}')">Send another task</button></div>`;
+  }
+  return `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 12px;border:1px dashed var(--border-2);border-radius:var(--radius-sm);margin-top:8px;font-size:13px">
+    <span>🎨 <b>Does the design team work on this job?</b> <span style="color:var(--text-3)">Send it to them so they can schedule it.</span></span>
+    <button class="site-chip" style="margin-left:auto;padding:4px 12px;font-size:12px" onclick="estDesignOpen('${e.id}')">🎨 Send to design team</button></div>`;
+}
+function estDesignGo(projectId){
+  document.querySelectorAll('.modal-overlay').forEach(o=>o.remove());
+  if(typeof pm!=='undefined'){ pm.loaded = false; pm._goto = projectId; }
+  setPortal('consulting');
+}
+async function estDesignOpen(id){
+  const e = estimates.find(x=>x.id===id); if(!e) return;
+  let projects = [];
+  try{ projects = (await sbFetch('GET','/rest/v1/pm_projects?select=id,name,client,status,kind&status=neq.Complete&order=name.asc'))||[]; }catch(x){}
+  projects = projects.filter(p=>p.kind!=='internal');
+  const guess = e.designProjectId || (projects.find(p=>e.client && (String(p.client||'').toLowerCase()===String(e.client).toLowerCase() || String(e.client).toLowerCase().includes(String(p.name||'').toLowerCase())))||{}).id || '';
+  const people = (typeof PM_OWNERS!=='undefined' ? PM_OWNERS : []).map(o=>o.name);
+  const due = new Date(Date.now()+7*864e5).toLocaleDateString('en-CA');
+  const inp = 'width:100%;box-sizing:border-box;font-size:14px;padding:8px 10px;border:1px solid var(--border-2);border-radius:8px;background:var(--bg);color:var(--text);font-family:inherit';
+  const lbl = 'font-size:12px;font-weight:600;display:block;margin:10px 0 3px';
+  const note = [`Estimate #${e.qbNumber||'—'} accepted${e.acceptedDate?' '+e.acceptedDate:''}, ${fmtEstMoney(e.amount||0)}.`, e.client?`Client: ${e.client}`:'', e.scope||'', e.notes||'', e.poNumber?`PO ${e.poNumber}`:''].filter(Boolean).join('\n');
+  document.getElementById('estd-overlay')?.remove();
+  const o = document.createElement('div'); o.className = 'modal-overlay centered'; o.id = 'estd-overlay'; o.style.zIndex = '10065';
+  o.innerHTML = `<div class="modal-sheet" style="max-width:520px;max-height:92vh;overflow-y:auto"><div class="sheet-handle"></div>
+    <div class="sheet-title" style="margin-bottom:2px">🎨 Send to the design team</div>
+    <div style="font-size:13px;color:var(--text-2)">#${escEst(e.qbNumber||'')} ${escEst(e.projectName||'')} · ${escEst(e.client||'')}</div>
+    <label style="${lbl}">Design project</label>
+    <select id="estd-proj" style="${inp}" onchange="document.getElementById('estd-newname-row').style.display=this.value?'none':''">
+      <option value="">➕ New design project</option>
+      ${projects.map(p=>`<option value="${p.id}"${p.id===guess?' selected':''}>${escEst(p.name)}${p.client&&p.client!==p.name?' · '+escEst(p.client):''}</option>`).join('')}</select>
+    <div id="estd-newname-row" style="${guess?'display:none':''}"><label style="${lbl}">New project name</label>
+      <input id="estd-newname" value="${escEst(e.client||e.projectName||'')}" style="${inp}"></div>
+    <label style="${lbl}">Task</label><input id="estd-title" value="${escEst('Schedule: '+(e.projectName||'new job'))}" style="${inp}">
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+      <div><label style="${lbl}">Give it to</label><select id="estd-who" style="${inp}">${people.map(n=>`<option${n==='Brian'?' selected':''}>${n}</option>`).join('')}</select></div>
+      <div><label style="${lbl}">Schedule it by</label><input id="estd-due" type="date" value="${due}" style="${inp}"></div></div>
+    <label style="${lbl}">Note for them</label><textarea id="estd-note" rows="4" style="${inp};resize:vertical">${escEst(note)}</textarea>
+    <label style="display:flex;gap:8px;align-items:center;font-size:13px;margin-top:10px"><input type="checkbox" id="estd-email" checked> Email them now <span style="color:var(--text-3)">(it also shows in Design → My Work)</span></label>
+    <label style="display:flex;gap:8px;align-items:center;font-size:13px;margin-top:6px"><input type="checkbox" id="estd-files" checked> Copy the signed quote / PO into the project’s files</label>
+    <div id="estd-err" style="color:#b91c1c;font-size:12px;min-height:16px;margin-top:6px"></div>
+    <div class="sheet-actions"><button class="btn-cancel" onclick="document.getElementById('estd-overlay').remove()">Cancel</button><button class="btn-save" id="estd-go" onclick="estDesignSend('${e.id}')">Send</button></div></div>`;
+  o.onclick = ev=>{ if(ev.target===o) o.remove(); };
+  document.body.appendChild(o);
+}
+async function estDesignSend(id){
+  const e = estimates.find(x=>x.id===id); if(!e) return;
+  const g = k=>document.getElementById('estd-'+k), err = g('err'), btn = g('go');
+  let projectId = g('proj').value; const newName = (g('newname')||{}).value?.trim(), title = g('title').value.trim(), who = g('who').value, due = g('due').value || null, note = g('note').value.trim();
+  if(!projectId && !newName){ err.textContent = 'Name the new project.'; return; }
+  if(!title){ err.textContent = 'Say what the task is.'; return; }
+  const me = (currentUser&&currentUser.email)||'', meName = (typeof pmMe==='function' && pmMe()) || (typeof getDisplayName==='function' ? getDisplayName(me) : me.split('@')[0]);
+  btn.disabled = true; btn.textContent = 'Sending…';
+  const done = [];
+  try{
+    let projName = '';
+    if(!projectId){
+      const all = (await sbFetch('GET','/rest/v1/pm_projects?select=color'))||[];
+      const color = (typeof PM_COLORS!=='undefined' && PM_COLORS.length) ? PM_COLORS[all.length % PM_COLORS.length] : '#2563eb';
+      const pr = await sbFetch('POST','/rest/v1/pm_projects', { name:newName, client:e.client||null, status:'Active', kind:'client', color, budget:e.amount||null,
+        notes:`From estimate #${e.qbNumber||''}: ${e.projectName||''}`, created_by:me });
+      projectId = pr[0].id; projName = pr[0].name; done.push(`made the design project “${projName}”`);
+    } else projName = g('proj').selectedOptions[0].textContent.split(' · ')[0];
+    const ir = await sbFetch('POST','/rest/v1/pm_items', { project_id:projectId, type:'task', title, description:note||null, owner:who, assigned_to:who, assigned_by:meName,
+      status:'todo', due_date:due, urgent:false, sort:0 });
+    const item = ir[0]; done.push(`gave ${who} “${title}”`);
+    await sbFetch('POST','/rest/v1/pm_notifications', { recipient:who, item_id:item.id, project_id:projectId, message:`${meName} sent you a new job: ${title} (${projName})`, created_by:me }).catch(()=>{});
+    await sbFetch('POST','/rest/v1/pm_log', { project_id:projectId, kind:'note', happened_on:new Date().toLocaleDateString('en-CA'), title:`Estimate #${e.qbNumber||''} accepted`,
+      summary:`${fmtEstMoney(e.amount||0)}: ${e.projectName||''}. Sent to ${who} to schedule.`, source:'Estimates', created_by:me }).catch(()=>{});
+    if(g('files').checked){
+      let docs = []; try{ docs = ((await sbFetch('GET', `/rest/v1/estimate_files?estimate_id=eq.${encodeURIComponent(e.id)}&select=*`))||[]).filter(d=>['signed','po','approval'].includes(d.kind)); }catch(x){}
+      let n = 0;
+      for(const d of docs){
+        const dest = `${projectId}/${Date.now()}-${String(d.file_name||'file').replace(/[^\w.\- ]+/g,'_')}`;
+        const cp = await fetch(`${SUPABASE_URL}/storage/v1/object/copy`, { method:'POST', headers:{ Authorization:`Bearer ${sbToken()}`, apikey:SUPABASE_KEY, 'Content-Type':'application/json' }, body: JSON.stringify({ bucketId:PM_BUCKET, sourceKey:d.file_path, destinationKey:dest }) });
+        if(cp.ok){ await sbFetch('POST','/rest/v1/pm_files', { project_id:projectId, file_name:(d.kind==='signed'?'Signed quote - ':d.kind==='po'?'PO - ':'Approval - ')+d.file_name, file_path:dest, uploaded_by:me }); n++; }
+      }
+      if(n) done.push(`copied ${n} file${n===1?'':'s'}`);
+    }
+    const upd = { design_project_id:projectId, design_sent_at:new Date().toISOString(), design_task_id:item.id };
+    await sbFetch('PATCH', `/rest/v1/estimates?id=eq.${e.id}`, upd);
+    e.designProjectId = projectId; e.designSentAt = upd.design_sent_at; e.designTaskId = item.id; estDesignProjects[projectId] = projName;
+    if(g('email').checked){
+      try{
+        if(typeof ensureFreshToken==='function') await ensureFreshToken();
+        const r = await fetch('/.netlify/functions/urgent-task-email', { method:'POST', headers:{ 'Content-Type':'application/json', Authorization:'Bearer '+sbToken() }, body: JSON.stringify({ item_id:item.id, kind:'new_job' }) });
+        const d = await r.json().catch(()=>({})); if(!r.ok) throw new Error(d.error||r.status);
+        done.push(`emailed ${who}`);
+      }catch(x){ done.push(`couldn’t email ${who} (${x.message}), but it’s in their My Work`); }
+    }
+    if(typeof pm!=='undefined') pm.loaded = false;
+    document.getElementById('estd-overlay').remove();
+    const slot = document.getElementById('est-pm-slot'); if(slot) renderEstimatePm(e);
+    if(view==='estimates') renderEstimates();
+    if(typeof pmToast==='function') pmToast('✓ ' + done.join(', ')); else alert('✓ ' + done.join(', '));
+  }catch(x){
+    err.textContent = (done.length ? 'Partly done (' + done.join(', ') + '). Then: ' : 'Not sent: ') + x.message;
+    btn.disabled = false; btn.textContent = 'Send';
+  }
+}
+function estDesignBadge(e){
+  return e.designProjectId ? `<div title="Sent to the design team${estDesignProjects[e.designProjectId]?': '+escEst(estDesignProjects[e.designProjectId]):''}" style="font-size:10px;color:#4338ca;margin-top:2px">🎨 design</div>` : '';
 }
 // =================== END PROJECT MANAGER ===================
 
